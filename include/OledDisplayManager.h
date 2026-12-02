@@ -404,6 +404,9 @@ private:
         if (engine.isForceFullChargeActive()) {
             snprintf(autoStr, sizeof(autoStr), "BAL->100%% ON<%d%% %us",
                      cfg.soc_on_threshold, (unsigned)engine.getSecondsUntilNextEval());
+        } else if (engine.isBalancingPending()) {
+            snprintf(autoStr, sizeof(autoStr), "BAL:WAIT GRID %us",
+                     (unsigned)engine.getSecondsUntilNextEval());
         } else if (engine.getNightChargeState() == "CHARGING") {
             snprintf(autoStr, sizeof(autoStr), "NC->%d%% CHG %us",
                      cfg.nc_target_soc, (unsigned)engine.getSecondsUntilNextEval());

@@ -46,8 +46,9 @@ struct AppConfig {
     bool     solar_prio_auto         = false;  // Optional SOC-based SBU/UTI & OSO/SNU switching
     bool     freeze_emergency_softon = false;  // Optional emergency SoftON on communication freeze
 
-    // Weekly Battery Balancing (100% full charge + hold on schedule)
-    bool     bal_enabled             = false;  // Weekly full-charge balancing schedule
+    // Periodic Battery Balancing (100% full charge + hold on schedule, default: every 14 days / 2 weeks)
+    bool     bal_enabled             = true;   // Periodic full-charge balancing schedule
+    uint8_t  bal_interval_days       = 14;     // Days between scheduled balancings (1..60, 14 = every 2 weeks)
     uint8_t  bal_day_of_week         = 0;      // 0=Sun, 1=Mon, ..., 6=Sat (tm_wday)
     uint8_t  bal_hour                = 2;      // 0..23 local hour to start balancing
     uint16_t bal_hold_min            = 30;     // Minutes to hold at 100% SOC before SoftOFF (0..180)
@@ -128,7 +129,9 @@ public:
         cfg.solar_prio_auto         = prefs.getBool("sol_auto", false);
         cfg.freeze_emergency_softon = prefs.getBool("frz_on", false);
 
-        cfg.bal_enabled             = prefs.getBool("bal_en", false);
+        cfg.bal_enabled             = prefs.getBool("bal_en", true);
+        cfg.bal_interval_days       = prefs.getUChar("bal_days", 14);
+        if (cfg.bal_interval_days < 1 || cfg.bal_interval_days > 60) cfg.bal_interval_days = 14;
         cfg.bal_day_of_week         = prefs.getUChar("bal_dow", 0);
         if (cfg.bal_day_of_week > 6) cfg.bal_day_of_week = 0;
         cfg.bal_hour                = prefs.getUChar("bal_hr", 2);
@@ -193,6 +196,7 @@ public:
         prefs.putBool("frz_on", cfg.freeze_emergency_softon);
 
         prefs.putBool("bal_en", cfg.bal_enabled);
+        prefs.putUChar("bal_days", cfg.bal_interval_days);
         prefs.putUChar("bal_dow", cfg.bal_day_of_week);
         prefs.putUChar("bal_hr", cfg.bal_hour);
         prefs.putUShort("bal_hld", cfg.bal_hold_min);

@@ -89,20 +89,61 @@ public:
     bool   isColdBlocked() const { return m_coldBatteryAlertSent; }
     bool   isAutomationEnabled() const { return m_config.auto_enabled; }
     bool   isForceFullChargeActive() const { return m_forceFullCharge; }
+    bool   isBalancingPending() const { return m_balPending; }
     String getForceFullSource() const { return m_forceFullSource; }
     String getBalanceStatusText() const { return m_balStatusText; }
     String getNightChargeState() const { return m_ncState; }
     String getNightChargeStatusText() const { return m_ncStatusText; }
     String getNightPlannedStartStr() const { return m_ncPlannedStart; }
 
-    void startForceFullCharge(const String& source = "manual") {
+    void deferBalancingUntilGrid(const String& source = "scheduled", const String& reason = "no_grid") {
+        bool alreadyPending = m_balPending;
+        m_forceFullCharge  = false;
+        m_forceFullSource  = "";
+        m_balHoldStartMs   = 0;
+        m_balPending       = true;
+        m_balPendingSource = source;
+        m_balStatusText    = "⏳ Відкладено до появи світла (100% + " + String(m_config.bal_hold_min) + " хв)";
+        m_triggerImmediate = true;
+        saveBalancingStateToNvs();
+
+        if (alreadyPending && reason == "no_grid") return;
+
+        String srcLabel = (source != "manual")
+            ? ("Планове балансування (раз на " + String(m_config.bal_interval_days) + " дн)")
+            : "Примусовий заряд до 100%";
+        String title = (reason == "outage_during")
+            ? "БАЛАНСУВАННЯ ПРИЗУПИНЕНО (ЗНИКЛО СВІТЛО)"
+            : "БАЛАНСУВАННЯ ВІДКЛАДЕНО (НЕМАЄ СВІТЛА)";
+        String desc = (reason == "outage_during")
+            ? (srcLabel + " перервано через відсутність мережі та перенесено.")
+            : (srcLabel + " поставлено в чергу — зараз відсутня міська мережа.");
+        String evType = (reason == "outage_during") ? "bal_paused_outage" : "bal_deferred_no_grid";
+
+        addEventLog(evType, "⏳ " + title);
+        enqueueTelegram("⏳ <b>" + title + "</b>\n\n" +
+                        desc + "\n"
+                        "🎯 Заряд до <b>100% SOC + " + String(m_config.bal_hold_min) + " хв</b> автоматично запуститься, щойно з'явиться світло.\n"
+                        "🕒 Час: " + DebugLogger::getFormattedTime());
+    }
+
+    void startForceFullCharge(const String& source = "manual", bool resumed = false) {
+        SandisolarTelemetry t = m_modbus.getTelemetry();
+        // If grid is absent right now (and not being resumed on grid return), defer until grid returns
+        if (!resumed && t.online && t.grid_voltage < m_config.grid_v_threshold) {
+            deferBalancingUntilGrid(source, "no_grid");
+            return;
+        }
+
         m_forceFullCharge  = true;
         m_forceFullSource  = source;
         m_forceFullStartMs = millis();
         m_balHoldStartMs   = 0;
+        m_balPending       = false;
+        m_balPendingSource = "";
         m_triggerImmediate = true;
+        saveBalancingStateToNvs();
 
-        SandisolarTelemetry t = m_modbus.getTelemetry();
         String reg139Note = "";
         if (m_savedChargeStopSoc >= 10 && m_savedChargeStopSoc < 100) {
             reg139Note = "⚙️ Ліміт інвертора (Reg 139): тимчасово <b>" + String(m_savedChargeStopSoc) + "% → 100%</b> (відновиться автоматично)\n";
@@ -110,11 +151,22 @@ public:
             reg139Note = "⚙️ Ліміт інвертора (Reg 139): піднімається <b>" + String(t.battery_charge_stop_soc) + "% → 100%</b> (відновиться після завершення)\n";
         }
 
-        String label = (source == "weekly")
-            ? "⚖️ ЩОТИЖНЕВЕ БАЛАНСУВАННЯ: Старт повного заряду до 100% (витримка " + String(m_config.bal_hold_min) + " хв)"
-            : "⚡ ПРИМУСОВИЙ ЗАРЯД ДО 100%: Активовано вручну (витримка " + String(m_config.bal_hold_min) + " хв, таймаут 24 год)";
-        addEventLog(source == "weekly" ? "weekly_bal_start" : "force_100_start", label);
-        enqueueTelegram("🔋 <b>" + String(source == "weekly" ? "ЩОТИЖНЕВЕ БАЛАНСУВАННЯ АКБ" : "ПРИМУСОВИЙ ЗАРЯД ДО 100%") + "</b>\n\n"
+        String title;
+        String evType;
+        if (resumed) {
+            title  = "ВІДНОВЛЕННЯ БАЛАНСУВАННЯ АКБ (СВІТЛО З'ЯВИЛОСЬ)";
+            evType = "bal_resumed";
+        } else if (source != "manual") {
+            title  = "ПЛАНОВЕ БАЛАНСУВАННЯ АКБ (РАЗ НА " + String(m_config.bal_interval_days) + " ДН)";
+            evType = "scheduled_bal_start";
+        } else {
+            title  = "ПРИМУСОВИЙ ЗАРЯД ДО 100%";
+            evType = "force_100_start";
+        }
+
+        String label = "⚖️ " + title + " (витримка " + String(m_config.bal_hold_min) + " хв)";
+        addEventLog(evType, label);
+        enqueueTelegram("🔋 <b>" + title + "</b>\n\n"
                         "🎯 Ціль: <b>100% SOC</b> + витримка <b>" + String(m_config.bal_hold_min) + " хв</b>\n" +
                         reg139Note +
                         "🔌 SoftOFF тимчасово заблоковано до завершення балансування.\n"
@@ -122,11 +174,14 @@ public:
     }
 
     void cancelForceFullCharge() {
-        if (!m_forceFullCharge) return;
+        if (!m_forceFullCharge && !m_balPending) return;
         m_forceFullCharge  = false;
         m_forceFullSource  = "";
         m_balHoldStartMs   = 0;
+        m_balPending       = false;
+        m_balPendingSource = "";
         m_triggerImmediate = true;
+        saveBalancingStateToNvs();
         String reg139Note = (m_savedChargeStopSoc >= 10 && m_savedChargeStopSoc < 100)
             ? ("⚙️ Ліміт інвертора (Reg 139) повертається до <b>" + String(m_savedChargeStopSoc) + "%</b>.\n")
             : "";
@@ -332,27 +387,35 @@ public:
             evaluateSolarPriorities(t);
         }
 
-        // 6.5. Weekly Balancing Scheduler + Force 100% Completion + Night Charge Smart Start
-        bool nightChargeDemand = evaluateBalancingAndNightCharge(t, soc, nowStr);
-
         if (!m_config.auto_enabled) {
+            evaluateBalancingAndNightCharge(t, soc, tempBms, isGridOn, isGridOn, !isGridOn, nowStr);
             return;
         }
 
         // 7. Debounce Counter (2x consecutive samples)
         if (isGridOn == m_lastSampleGridOn) {
-            m_consecutiveCount++;
+            if (m_consecutiveCount >= 2 || (millis() - m_lastDebounceMs) >= 45000UL || m_lastDebounceMs == 0) {
+                m_consecutiveCount++;
+                m_lastDebounceMs = millis();
+            }
         } else {
             m_consecutiveCount = 1;
             m_lastSampleGridOn = isGridOn;
+            m_lastDebounceMs   = millis();
             addEventLog("debounce_1", (isGridOn ? "Мережа з'явилася (1/2): " : "Мережа зникла (1/2): ") +
                                       String(v, 1) + " В | АКБ: " + String(soc) + "%");
-            return;
         }
 
         if (m_consecutiveCount >= 2) {
             m_stableStatus = sampleText;
-        } else {
+        }
+
+        // 7.5. Periodic Balancing (bi-weekly) + Outage Deferral + Force 100% + Night Charge Smart Start
+        bool gridConfirmedOn  = (m_consecutiveCount >= 2 && m_stableStatus == "СВІТЛО Є");
+        bool gridConfirmedOff = (m_consecutiveCount >= 2 && m_stableStatus == "СВІТЛА НЕМАЄ");
+        bool nightChargeDemand = evaluateBalancingAndNightCharge(t, soc, tempBms, isGridOn, gridConfirmedOn, gridConfirmedOff, nowStr);
+
+        if (m_consecutiveCount < 2) {
             return;
         }
 
@@ -412,7 +475,7 @@ public:
 
                 if (needChargeLowSoc || needChargeForce || needChargeNight) {
                     String reasonShort = needChargeForce
-                        ? (m_forceFullSource == "weekly" ? "Щотижневе балансування 100%" : "Примусовий заряд до 100%")
+                        ? (m_forceFullSource != "manual" ? ("Планове балансування 100% (раз на " + String(m_config.bal_interval_days) + " дн)") : "Примусовий заряд до 100%")
                         : (needChargeNight
                             ? ("Нічний тариф (ціль " + String(m_config.nc_target_soc) + "%)")
                             : ("АКБ " + String(soc) + "% < " + String(m_config.soc_on_threshold) + "%"));
@@ -551,28 +614,41 @@ private:
         Preferences prefs;
         if (prefs.begin("sandisolar_s3", true)) {
             int val = prefs.getInt("bal_r139", 0);
-            prefs.end();
             if (val >= 10 && val < 100) {
                 m_savedChargeStopSoc = val;
-                DebugLogger::info("AUTO", "Завантажено збережений Reg 139 з NVS: " + String(val) + "%");
+            }
+            m_balPending       = prefs.getBool("bal_pend", false);
+            m_balPendingSource = prefs.getString("bal_psrc", "");
+            m_lastBalDoneEpoch = prefs.getLong64("bal_last", 0);
+            prefs.end();
+            if (m_savedChargeStopSoc > 0 || m_balPending || m_lastBalDoneEpoch > 0) {
+                DebugLogger::info("AUTO", "NVS балансування: saved_r139=" + String(m_savedChargeStopSoc) +
+                                  "%, pending=" + String(m_balPending ? "1" : "0") +
+                                  ", last_done=" + String((long long)m_lastBalDoneEpoch));
             }
         }
     }
 
-    void saveReg139ToNvs(int val) {
+    void saveBalancingStateToNvs() {
         Preferences prefs;
         if (prefs.begin("sandisolar_s3", false)) {
-            prefs.putInt("bal_r139", val);
+            if (m_savedChargeStopSoc >= 10 && m_savedChargeStopSoc < 100) {
+                prefs.putInt("bal_r139", m_savedChargeStopSoc);
+            } else {
+                prefs.remove("bal_r139");
+            }
+            prefs.putBool("bal_pend", m_balPending);
+            prefs.putString("bal_psrc", m_balPending ? m_balPendingSource : "");
+            prefs.putLong64("bal_last", m_lastBalDoneEpoch);
             prefs.end();
         }
     }
 
-    void clearReg139InNvs() {
-        Preferences prefs;
-        if (prefs.begin("sandisolar_s3", false)) {
-            prefs.remove("bal_r139");
-            prefs.end();
-        }
+    bool isBalancingDue(time_t nowEpoch) const {
+        if (m_lastBalDoneEpoch <= 0) return true;
+        int64_t intervalSec = (int64_t)m_config.bal_interval_days * 86400LL;
+        int64_t graceSec    = (m_config.bal_interval_days >= 2) ? 43200LL : 3600LL;
+        return ((int64_t)nowEpoch - m_lastBalDoneEpoch) >= (intervalSec - graceSec);
     }
 
     void ensureChargeStopSoc100(const SandisolarTelemetry& t) {
@@ -585,7 +661,7 @@ private:
 
         if (m_savedChargeStopSoc == 0) {
             m_savedChargeStopSoc = curVal;
-            saveReg139ToNvs(curVal);
+            saveBalancingStateToNvs();
         }
         if (m_modbus.writeSingleRegister(139, 100)) {
             addEventLog("reg139_raised", "⬆️ Reg 139 (SOC стоп-заряду) тимчасово піднято: " +
@@ -602,14 +678,14 @@ private:
         uint16_t rawReg = 0;
         if (m_modbus.readRegisters(0x03, 139, 1, &rawReg) && (int)rawReg == targetVal) {
             m_savedChargeStopSoc = 0;
-            clearReg139InNvs();
+            saveBalancingStateToNvs();
             addEventLog("reg139_restored", "✅ Reg 139 (SOC стоп-заряду) вже на збереженому значенні " + String(targetVal) + "%");
             return targetVal;
         }
 
         if (m_modbus.writeSingleRegister(139, (uint16_t)targetVal)) {
             m_savedChargeStopSoc = 0;
-            clearReg139InNvs();
+            saveBalancingStateToNvs();
             addEventLog("reg139_restored", "⬇️ Reg 139 (SOC стоп-заряду) відновлено: 100% → " +
                         String(targetVal) + "% (" + reason + ")");
             return targetVal;
@@ -620,7 +696,9 @@ private:
         }
     }
 
-    bool evaluateBalancingAndNightCharge(const SandisolarTelemetry& t, int soc, const String& nowStr) {
+    bool evaluateBalancingAndNightCharge(const SandisolarTelemetry& t, int soc, float tempBms,
+                                         bool isGridOn, bool gridConfirmedOn, bool gridConfirmedOff,
+                                         const String& nowStr) {
         loadSavedReg139FromNvsOnce();
         time_t nowEpoch = time(nullptr);
         bool hasNtp = (nowEpoch > 1700000000);
@@ -629,10 +707,16 @@ private:
             localtime_r(&nowEpoch, &tmNow);
         }
 
-        // --- A. Weekly Balancing & Manual Force 100% ---
+        // --- A. Periodic Balancing (default every 14 days), Outage Deferral & Manual Force 100% ---
         if (m_forceFullCharge) {
-            // 24h safety timeout
-            if ((millis() - m_forceFullStartMs) >= 86400000UL) {
+            // If grid outage confirmed during balancing -> defer until grid returns
+            if (gridConfirmedOff) {
+                String src = m_forceFullSource.length() > 0 ? m_forceFullSource : "scheduled";
+                deferBalancingUntilGrid(src, "outage_during");
+                restoreChargeStopSocIfNeeded("paused_outage");
+            }
+            // 24h safety timeout (only while grid is present)
+            else if ((millis() - m_forceFullStartMs) >= 86400000UL) {
                 m_forceFullCharge = false;
                 m_forceFullSource = "";
                 m_balHoldStartMs  = 0;
@@ -648,10 +732,18 @@ private:
                 uint32_t heldMin = (millis() - m_balHoldStartMs) / 60000UL;
                 bool tailDone = (heldMin >= 10 && fabsf(t.battery_current) < 1.5f);
                 if (m_config.bal_hold_min == 0 || heldMin >= m_config.bal_hold_min || tailDone) {
-                    String srcLabel = (m_forceFullSource == "weekly") ? "Щотижневе балансування" : "Примусовий заряд до 100%";
-                    m_forceFullCharge = false;
-                    m_forceFullSource = "";
-                    m_balHoldStartMs  = 0;
+                    String srcLabel = (m_forceFullSource != "manual")
+                        ? ("Планове балансування (раз на " + String(m_config.bal_interval_days) + " дн)")
+                        : "Примусовий заряд до 100%";
+                    m_forceFullCharge  = false;
+                    m_forceFullSource  = "";
+                    m_balHoldStartMs   = 0;
+                    m_balPending       = false;
+                    m_balPendingSource = "";
+                    if (hasNtp) {
+                        m_lastBalDoneEpoch = (int64_t)nowEpoch;
+                    }
+                    saveBalancingStateToNvs();
                     int restoredSoc = restoreChargeStopSocIfNeeded("completed");
                     String reg139Line = (restoredSoc > 0) ? ("⚙️ Ліміт інвертора (Reg 139) відновлено: <b>" + String(restoredSoc) + "%</b>\n") : "";
                     addEventLog("force_100_done", "✅ " + srcLabel + " завершено (100%, витримка " + String(heldMin) + " хв)");
@@ -659,6 +751,7 @@ private:
                                     "🔋 Батарея: <b>100%</b> (" + String(t.battery_voltage, 2) + " В, " + String(t.battery_current, 1) + " А)\n"
                                     "⏱️ Витримка балансування: <b>" + String(heldMin) + " хв</b>\n" +
                                     reg139Line +
+                                    "📅 Наступне планове балансування: через <b>" + String(m_config.bal_interval_days) + " дн</b>\n"
                                     "🔌 Повернення до штатного режиму SoftOFF.\n"
                                     "🕒 Час: " + nowStr);
                 } else {
@@ -668,30 +761,60 @@ private:
             } else {
                 ensureChargeStopSoc100(t);
                 if (soc < 98) m_balHoldStartMs = 0;
-                m_balStatusText = (m_forceFullSource == "weekly")
-                    ? ("⚖️ Щотижневе балансування → 100% (зараз " + String(soc) + "%)")
+                m_balStatusText = (m_forceFullSource != "manual")
+                    ? ("⚖️ Планове балансування → 100% (зараз " + String(soc) + "%)")
                     : ("⚡ Заряд до 100% (ручний, зараз " + String(soc) + "%)");
             }
         }
 
-        // Check weekly schedule trigger (only if not already active)
-        if (!m_forceFullCharge) {
+        // Resume deferred balancing as soon as grid power returns (and battery is not cold-blocked)
+        if (!m_forceFullCharge && m_balPending) {
+            bool coldBlocked = (tempBms > -30.0f && tempBms < m_config.cold_temp_threshold);
+            if (gridConfirmedOn && !coldBlocked) {
+                String src = m_balPendingSource.length() > 0 ? m_balPendingSource : "scheduled";
+                startForceFullCharge(src, true);
+                ensureChargeStopSoc100(t);
+            } else if (coldBlocked && gridConfirmedOn) {
+                m_balStatusText = "❄️ Відкладено (холод АКБ " + String(tempBms, 1) + "°C < " + String(m_config.cold_temp_threshold, 1) + "°C)";
+            } else {
+                m_balStatusText = "⏳ Відкладено до появи світла (100% + " + String(m_config.bal_hold_min) + " хв)";
+            }
+        }
+
+        // Check periodic schedule trigger (default: every 14 days / 2 weeks)
+        if (!m_forceFullCharge && !m_balPending) {
             if (m_config.bal_enabled) {
                 char schedBuf[32];
                 snprintf(schedBuf, sizeof(schedBuf), "%s %02u:00", dayOfWeekNameUk(m_config.bal_day_of_week).c_str(), (unsigned)m_config.bal_hour);
                 if (!hasNtp) {
-                    m_balStatusText = "Очікування NTP (" + String(schedBuf) + ")";
+                    m_balStatusText = "Очікування NTP (раз на " + String(m_config.bal_interval_days) + " дн, " + String(schedBuf) + ")";
                 } else {
-                    if (m_config.auto_enabled &&
-                        tmNow.tm_wday == m_config.bal_day_of_week &&
-                        tmNow.tm_hour == m_config.bal_hour &&
-                        m_lastBalYday != tmNow.tm_yday) {
+                    bool due = isBalancingDue(nowEpoch);
+                    bool onSlot = (tmNow.tm_wday == m_config.bal_day_of_week &&
+                                   tmNow.tm_hour == m_config.bal_hour &&
+                                   m_lastBalYday != tmNow.tm_yday);
+                    bool overdueCatchup = (m_lastBalDoneEpoch > 0 &&
+                                           ((int64_t)nowEpoch - m_lastBalDoneEpoch) >= (int64_t)(m_config.bal_interval_days + 1) * 86400LL &&
+                                           m_lastBalYday != tmNow.tm_yday);
+                    if (m_config.auto_enabled && due && (onSlot || overdueCatchup)) {
                         m_lastBalYday = tmNow.tm_yday;
-                        startForceFullCharge("weekly");
-                        ensureChargeStopSoc100(t);
-                        m_balStatusText = "⚖️ Щотижневе балансування → 100%";
+                        if (isGridOn) {
+                            startForceFullCharge("scheduled");
+                            ensureChargeStopSoc100(t);
+                            m_balStatusText = "⚖️ Планове балансування → 100%";
+                        } else {
+                            deferBalancingUntilGrid("scheduled", "no_grid");
+                        }
                     } else {
-                        m_balStatusText = "За розкладом: " + String(schedBuf) + " (+" + String(m_config.bal_hold_min) + "хв)";
+                        String nextHint = "";
+                        if (m_lastBalDoneEpoch > 0) {
+                            int elapsedDays = (int)(((int64_t)nowEpoch - m_lastBalDoneEpoch) / 86400LL);
+                            int daysLeft = (int)m_config.bal_interval_days - elapsedDays;
+                            if (daysLeft > 0) nextHint = ", через ~" + String(daysLeft) + " дн";
+                            else nextHint = ", скоро";
+                        }
+                        m_balStatusText = "Раз на " + String(m_config.bal_interval_days) + " дн (" +
+                                          String(schedBuf) + nextHint + ", +" + String(m_config.bal_hold_min) + "хв)";
                     }
                 }
             } else {
@@ -699,7 +822,7 @@ private:
             }
         }
 
-        // If balancing is NOT active, restore any saved Reg 139 override (handles cancel / reboot / retry)
+        // If balancing is NOT active, restore any saved Reg 139 override (handles cancel / pause / reboot / retry)
         if (!m_forceFullCharge) {
             restoreChargeStopSocIfNeeded("inactive");
         }
@@ -831,11 +954,15 @@ private:
     String   m_lastEventType       = "init";
     String   m_lastEventTime       = "—";
 
-    // Weekly Balancing & Force 100% state
+    // Periodic Balancing & Force 100% state
+    uint32_t m_lastDebounceMs      = 0;
     bool     m_forceFullCharge     = false;
     String   m_forceFullSource     = "";
     uint32_t m_forceFullStartMs    = 0;
     uint32_t m_balHoldStartMs      = 0;
+    bool     m_balPending          = false;
+    String   m_balPendingSource    = "";
+    int64_t  m_lastBalDoneEpoch    = 0;
     int      m_lastBalYday         = -1;
     bool     m_triggerImmediate    = false;
     String   m_balStatusText       = "Вимкнено";

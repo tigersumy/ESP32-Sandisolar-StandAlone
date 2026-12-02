@@ -687,10 +687,10 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
           <div class="param-item">
             <div class="param-head"><span>5. ⚖️ Балансування АКБ та 🌙 Нічний заряд</span></div>
             <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px;">
-              <input type="checkbox" id="cfg-bal-en" style="width:auto;"> Щотижневе балансування (заряд до 100%)
+              <input type="checkbox" id="cfg-bal-en" style="width:auto;"> Планове балансування (заряд до 100% + витримка)
             </label>
             <div class="param-ctrl">
-              <div style="width:40%;">
+              <div style="width:50%;">
                 <label style="font-size:0.74rem; color:var(--muted);">День тижня:</label>
                 <select id="cfg-bal-dow">
                   <option value="0">Неділя</option>
@@ -702,8 +702,11 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
                   <option value="6">Субота</option>
                 </select>
               </div>
-              <div style="width:30%;"><label style="font-size:0.74rem; color:var(--muted);">Година:</label><input type="number" id="cfg-bal-hr" min="0" max="23"></div>
-              <div style="width:30%;"><label style="font-size:0.74rem; color:var(--muted);">Витримка (хв):</label><input type="number" id="cfg-bal-hld" min="0" max="180"></div>
+              <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Раз на (днів, 14 = 2 тиж.):</label><input type="number" id="cfg-bal-days" min="1" max="60"></div>
+            </div>
+            <div class="param-ctrl">
+              <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Година запуску:</label><input type="number" id="cfg-bal-hr" min="0" max="23"></div>
+              <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Витримка на 100% (хв):</label><input type="number" id="cfg-bal-hld" min="0" max="180"></div>
             </div>
             <hr style="border:0; border-top:1px solid rgba(148,163,184,0.2); margin:8px 0;">
             <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px;">
@@ -874,7 +877,7 @@ async function updateStatus() {
     document.getElementById('st-auto-thresholds').innerText = `SoftOFF ≥ ${d.cfg.soc_off}% | Заряд < ${d.cfg.soc_on}%`;
 
     // Balancing & Night Charge UI badges + Force 100% button
-    force100Active = !!d.force_100;
+    force100Active = !!(d.force_100 || d.bal_pending);
     const fBtn = document.getElementById('btn-force-100');
     if (fBtn) {
       fBtn.innerText = force100Active ? '✖️ Скасувати 100%' : '🔋 Зарядити до 100%';
@@ -883,7 +886,7 @@ async function updateStatus() {
     const bBal = document.getElementById('badge-bal');
     if (bBal) {
       bBal.innerText = '⚖️ Балансування: ' + (d.bal_status || 'Вимкнено');
-      bBal.className = 'badge ' + (force100Active ? 'b-purple' : (d.cfg.bal_en ? 'b-green' : 'b-blue'));
+      bBal.className = 'badge ' + (d.force_100 ? 'b-purple' : (d.bal_pending ? 'b-yellow' : (d.cfg.bal_en ? 'b-green' : 'b-blue')));
     }
     const bNc = document.getElementById('badge-nc');
     if (bNc) {
@@ -989,6 +992,7 @@ async function updateStatus() {
       document.getElementById('cfg-ts-en').checked = d.cfg.ts_en;
       document.getElementById('cfg-ts-host').value = d.cfg.ts_host;
       document.getElementById('cfg-bal-en').checked = d.cfg.bal_en;
+      document.getElementById('cfg-bal-days').value = d.cfg.bal_days || 14;
       document.getElementById('cfg-bal-dow').value = d.cfg.bal_dow;
       document.getElementById('cfg-bal-hr').value = d.cfg.bal_hr;
       document.getElementById('cfg-bal-hld').value = d.cfg.bal_hld;
@@ -1084,6 +1088,7 @@ async function saveSettings(ev) {
     ts_host: document.getElementById('cfg-ts-host').value,
     ts_key: document.getElementById('cfg-ts-key').value.trim(),
     bal_en: document.getElementById('cfg-bal-en').checked,
+    bal_days: parseInt(document.getElementById('cfg-bal-days').value),
     bal_dow: parseInt(document.getElementById('cfg-bal-dow').value),
     bal_hr: parseInt(document.getElementById('cfg-bal-hr').value),
     bal_hld: parseInt(document.getElementById('cfg-bal-hld').value),
@@ -1364,6 +1369,7 @@ private:
         doc["next_eval_s"] = m_engine.getSecondsUntilNextEval();
         doc["last_action"] = m_engine.getLastAction();
         doc["force_100"]   = m_engine.isForceFullChargeActive();
+        doc["bal_pending"] = m_engine.isBalancingPending();
         doc["force_src"]   = m_engine.getForceFullSource();
         doc["bal_status"]  = m_engine.getBalanceStatusText();
         doc["nc_state"]    = m_engine.getNightChargeState();
@@ -1438,6 +1444,7 @@ private:
         cfg["ts_host"]   = m_config.ts_hostname;
         cfg["ts_custom"] = m_config.hasCustomTailscaleKey();
         cfg["bal_en"]    = m_config.bal_enabled;
+        cfg["bal_days"]  = m_config.bal_interval_days;
         cfg["bal_dow"]   = m_config.bal_day_of_week;
         cfg["bal_hr"]    = m_config.bal_hour;
         cfg["bal_hld"]   = m_config.bal_hold_min;
@@ -1629,6 +1636,7 @@ private:
         m_config.solar_prio_auto     = doc["sol_auto"] | false;
 
         m_config.bal_enabled         = doc["bal_en"]  | false;
+        m_config.bal_interval_days   = (uint8_t)constrain((int)(doc["bal_days"] | m_config.bal_interval_days), 1, 60);
         m_config.bal_day_of_week     = (uint8_t)constrain((int)(doc["bal_dow"] | m_config.bal_day_of_week), 0, 6);
         m_config.bal_hour            = (uint8_t)constrain((int)(doc["bal_hr"]  | m_config.bal_hour), 0, 23);
         m_config.bal_hold_min        = (uint16_t)constrain((int)(doc["bal_hld"] | m_config.bal_hold_min), 0, 180);
