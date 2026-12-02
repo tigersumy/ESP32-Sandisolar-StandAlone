@@ -90,6 +90,7 @@ public:
     bool   isAutomationEnabled() const { return m_config.auto_enabled; }
     bool   isForceFullChargeActive() const { return m_forceFullCharge; }
     bool   isBalancingPending() const { return m_balPending; }
+    void   triggerImmediateEval() { m_triggerImmediate = true; }
     String getForceFullSource() const { return m_forceFullSource; }
     String getBalanceStatusText() const { return m_balStatusText; }
     String getNightChargeState() const { return m_ncState; }

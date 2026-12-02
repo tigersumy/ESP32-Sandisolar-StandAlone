@@ -339,6 +339,10 @@ private:
                "• /on або кнопка <b>🟢 SoftON</b> — Увімкнути інвертор\n"
                "• /off або кнопка <b>🛑 SoftOFF</b> — Вимкнути (Байпас)\n"
                "• /charge100 / /cancel100 — Примусовий заряд до 100% (балансування) / скасувати\n"
+               "• /night_on / /night_off — Увімк./вимк. нічний заряд (двозонний)\n"
+               "• <code>/night_soc 95</code> — Цільовий SOC нічного заряду (50–100%)\n"
+               "• <code>/night_smart on</code> / <code>off</code> — «Розумний старт» перед ранком\n"
+               "• <code>/night_window 23 7</code> — Години нічного вікна (старт кінець)\n"
                "• /auto_on / /auto_off — Увімкнути / призупинити автоматику\n"
                "• <code>/ac_curr 30</code> — Встановити струм заряду від мережі (А)\n"
                "• <code>/soc_off 95</code> — Встановити поріг SoftOFF (%)\n"
@@ -359,6 +363,10 @@ private:
                "• <b>/on</b> (🟢 SoftON) — Примусово увімкнути генерацію інвертора\n"
                "• <b>/off</b> (🛑 SoftOFF) — Перевести інвертор у SoftOFF (чистий байпас)\n"
                "• <b>/charge100</b> / <b>/cancel100</b> — Зарядити до 100% (балансування) / скасувати\n"
+               "• <b>/night_on</b> / <b>/night_off</b> — Увімк./вимк. нічний заряд (двозонний)\n"
+               "• <b>/night_soc 95</b> — Цільовий SOC для нічного заряду (50–100%)\n"
+               "• <b>/night_smart on|off</b> — Увімк./вимк. «Розумний старт» вночі\n"
+               "• <b>/night_window 23 7</b> — Встановити нічне вікно (години)\n"
                "• <b>/auto_on</b> / <b>/auto_off</b> — Увімк./вимк. автоматичне керування\n"
                "• <b>/log</b> — Останні 25 рядків системного логу (інженерна діагностика)\n"
                "• <b>/swap</b> — Поміняти місцями піни RS-485 RX ↔ TX (GPIO 17 ↔ 18)\n"
@@ -413,6 +421,71 @@ private:
         } else if (cmd == "/cancel100") {
             m_engine.cancelForceFullCharge();
             sendMessage(chatId, "✖️ <b>Примусовий заряд до 100% скасовано.</b>\nПовернення до штатної автоматики.", true);
+        } else if (cmd == "/night_on") {
+            m_config.nc_enabled = true;
+            ConfigManager::save(m_config);
+            m_engine.triggerImmediateEval();
+            m_engine.addEventLog("tg_night_on", "Нічний заряд УВІМКНЕНО через Telegram (@" + userName + ")");
+            char wBuf[24];
+            snprintf(wBuf, sizeof(wBuf), "%02u:00 – %02u:00", (unsigned)m_config.nc_start_hour, (unsigned)m_config.nc_end_hour);
+            sendMessage(chatId, "🌙 <b>Нічний заряд (двозонний тариф) УВІМКНЕНО!</b>\n\n"
+                                "🕒 Вікно: <b>" + String(wBuf) + "</b>\n"
+                                "🎯 Цільовий SOC: <b>" + String(m_config.nc_target_soc) + "%</b>\n"
+                                "🧠 Розумний старт: <b>" + String(m_config.nc_smart_start ? "Увімкнено" : "Вимкнено") + "</b>\n"
+                                "<i>Збережено в NVS.</i>", true);
+        } else if (cmd == "/night_off") {
+            m_config.nc_enabled = false;
+            ConfigManager::save(m_config);
+            m_engine.triggerImmediateEval();
+            m_engine.addEventLog("tg_night_off", "Нічний заряд ВИМКНЕНО через Telegram (@" + userName + ")");
+            sendMessage(chatId, "🌙 <b>Нічний заряд ВИМКНЕНО.</b>\nПовернення до штатних порогів автоматики (SoftOFF ≥ " + String(m_config.soc_off_threshold) + "%).", true);
+        } else if (cmd.startsWith("/night_soc")) {
+            String arg = cmd.length() > 10 ? cmd.substring(10) : "";
+            arg.trim();
+            int val = arg.toInt();
+            if (arg.length() > 0 && val >= 50 && val <= 100) {
+                m_config.nc_target_soc = val;
+                ConfigManager::save(m_config);
+                m_engine.triggerImmediateEval();
+                m_engine.addEventLog("tg_night_soc", "Ціль нічного заряду змінено через Telegram на " + String(val) + "%");
+                sendMessage(chatId, "🌙 <b>Цільовий SOC нічного заряду збережено: " + String(val) + "%</b>", true);
+            } else {
+                sendMessage(chatId, "⚠️ Вкажіть значення від 50 до 100%, наприклад: <code>/night_soc 95</code>", true);
+            }
+        } else if (cmd.startsWith("/night_smart")) {
+            String arg = cmd.length() > 12 ? cmd.substring(12) : "";
+            arg.trim();
+            if (arg == "on" || arg == "1" || arg == "true" || text.indexOf("увімк") >= 0) {
+                m_config.nc_smart_start = true;
+                ConfigManager::save(m_config);
+                m_engine.triggerImmediateEval();
+                m_engine.addEventLog("tg_night_smart", "Розумний старт нічного заряду УВІМКНЕНО через Telegram");
+                sendMessage(chatId, "🧠 <b>«Розумний старт» нічного заряду: УВІМКНЕНО</b>\nЗаряд стартуватиме з розрахунком закінчити перед ранком.", true);
+            } else if (arg == "off" || arg == "0" || arg == "false" || text.indexOf("вимк") >= 0) {
+                m_config.nc_smart_start = false;
+                ConfigManager::save(m_config);
+                m_engine.triggerImmediateEval();
+                m_engine.addEventLog("tg_night_smart", "Розумний старт нічного заряду ВИМКНЕНО через Telegram");
+                sendMessage(chatId, "🧠 <b>«Розумний старт» нічного заряду: ВИМКНЕНО</b>\nЗаряд стартуватиме одразу на початку нічного вікна.", true);
+            } else {
+                sendMessage(chatId, "⚠️ Використовуйте: <code>/night_smart on</code> або <code>/night_smart off</code>", true);
+            }
+        } else if (cmd.startsWith("/night_window")) {
+            String arg = cmd.length() > 13 ? cmd.substring(13) : "";
+            arg.trim();
+            int sh = -1, eh = -1;
+            if (sscanf(arg.c_str(), "%d %d", &sh, &eh) == 2 && sh >= 0 && sh <= 23 && eh >= 0 && eh <= 23) {
+                m_config.nc_start_hour = (uint8_t)sh;
+                m_config.nc_end_hour   = (uint8_t)eh;
+                ConfigManager::save(m_config);
+                m_engine.triggerImmediateEval();
+                char wBuf[24];
+                snprintf(wBuf, sizeof(wBuf), "%02d:00 – %02d:00", sh, eh);
+                m_engine.addEventLog("tg_night_win", "Нічне вікно змінено через Telegram: " + String(wBuf));
+                sendMessage(chatId, "🕒 <b>Нічне тарифне вікно збережено: " + String(wBuf) + "</b>", true);
+            } else {
+                sendMessage(chatId, "⚠️ Вкажіть годину початку та кінця (0–23), наприклад: <code>/night_window 23 7</code>", true);
+            }
         } else if (cmd.startsWith("/ac_curr ")) {
             float val = cmd.substring(9).toFloat();
             if (val >= 0.0f && val <= 100.0f) {

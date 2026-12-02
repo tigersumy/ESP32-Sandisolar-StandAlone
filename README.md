@@ -34,7 +34,7 @@ A fully autonomous, server-free controller and remote diagnostic gateway for the
   * Live energy flow diagram, battery/BMS telemetry, inverter mode & register controls, **"Charge to 100%" / "Cancel 100%"** toggle, automation event log, built-in **RS-485 Modbus Tester & HEX Packet Tracer**, Wi-Fi scanner in AP mode (`Sandisolar-S3-Setup` → `http://192.168.4.1`), and **Web OTA** firmware updates.
 * **Two-Way Interactive Telegram Bot:**
   * Persistent quick-access keyboard (`Status`, `Battery + ETA`, `Grid`, `Solar`, `Load`, `Temperatures`, `Automation`, `SoftON`, `SoftOFF`).
-  * Control & engineering commands: `/on`, `/off`, `/auto_on`, `/auto_off`, `/charge100`, `/balance`, `/cancel100`, `/ac_curr <A>`, `/max_curr <A>`, `/soc_off <%>`, `/soc_on <%>`, `/log`, `/swap`, `/raw <fc> <addr> <cnt>`, `/trace_on`, `/trace_off`, `/reboot`.
+  * Control & engineering commands: `/on`, `/off`, `/auto_on`, `/auto_off`, `/charge100`, `/balance`, `/cancel100`, `/night_on`, `/night_off`, `/night_soc <%>`, `/night_smart <on|off>`, `/night_window <st> <end>`, `/ac_curr <A>`, `/max_curr <A>`, `/soc_off <%>`, `/soc_on <%>`, `/log`, `/swap`, `/raw <fc> <addr> <cnt>`, `/trace_on`, `/trace_off`, `/reboot`.
 * **Tailscale WireGuard VPN + Lightweight Remote Console (No Port Forwarding):**
   * Built-in `MicroLink` Tailscale client running in 8 MB PSRAM — direct access via `http://100.x.y.z/` from anywhere.
   * Supports an optional compile-time diagnostic key via git-ignored `include/secrets.h`, a user-provided custom Tailscale Auth Key in Web UI, or completely disabling Tailscale.
