@@ -52,7 +52,7 @@ public:
 
 private:
     static String getMainKeyboardJson() {
-        return R"rawliteral({"keyboard":[[{"text":"📊 Загальний статус"}],[{"text":"🔋 Батарея"},{"text":"⚡ Мережа"}],[{"text":"☀️ Сонце"},{"text":"🏠 Споживання"}],[{"text":"🌡 Температури"},{"text":"⚙️ Автоматика"}],[{"text":"🟢 SoftON"},{"text":"🛑 SoftOFF"}]],"resize_keyboard":true,"is_persistent":true})rawliteral";
+        return R"rawliteral({"keyboard":[[{"text":"📊 Загальний статус"}],[{"text":"🔋 Батарея"},{"text":"⚡ Мережа"}],[{"text":"☀️ Сонце"},{"text":"🏠 Споживання"}],[{"text":"🌡 Температури"},{"text":"⚙️ Автоматика"}],[{"text":"🟢 SoftON"},{"text":"🛑 SoftOFF"}],[{"text":"⚖️ Зарядити до 100%"},{"text":"✖️ Скасувати 100%"}],[{"text":"🌙 Нічний УВІМК"},{"text":"🌙 Нічний ВИМК"}]],"resize_keyboard":true,"is_persistent":true})rawliteral";
     }
 
     bool isChatAuthorized(const String& chatId) const {
@@ -416,13 +416,13 @@ private:
         } else if (cmd == "/auto_off") {
             m_engine.setAutomationEnabled(false);
             sendMessage(chatId, "⏸ <b>Автоматичне керування ПРИЗУПИНЕНО (режим моніторингу).</b>", true);
-        } else if (cmd == "/charge100" || cmd == "/balance") {
+        } else if (cmd == "/charge100" || cmd == "/balance" || text.indexOf("Зарядити до 100%") >= 0 || text.indexOf("зарядити до 100%") >= 0) {
             m_engine.startForceFullCharge("manual");
             sendMessage(chatId, "🔋 <b>Запущено примусовий заряд АКБ до 100% (балансування)!</b>\nSoftOFF заблоковано до 100% + витримка " + String(m_config.bal_hold_min) + " хв.\nДля скасування: /cancel100", true);
-        } else if (cmd == "/cancel100") {
+        } else if (cmd == "/cancel100" || text.indexOf("Скасувати 100%") >= 0 || text.indexOf("скасувати 100%") >= 0) {
             m_engine.cancelForceFullCharge();
             sendMessage(chatId, "✖️ <b>Примусовий заряд до 100% скасовано.</b>\nПовернення до штатної автоматики.", true);
-        } else if (cmd == "/night_on") {
+        } else if (cmd == "/night_on" || text.indexOf("Нічний УВІМК") >= 0 || text.indexOf("нічний увімк") >= 0) {
             m_config.nc_enabled = true;
             ConfigManager::save(m_config);
             m_engine.triggerImmediateEval();
@@ -434,7 +434,7 @@ private:
                                 "🎯 Цільовий SOC: <b>" + String(m_config.nc_target_soc) + "%</b>\n"
                                 "🧠 Розумний старт: <b>" + String(m_config.nc_smart_start ? "Увімкнено" : "Вимкнено") + "</b>\n"
                                 "<i>Збережено в NVS.</i>", true);
-        } else if (cmd == "/night_off") {
+        } else if (cmd == "/night_off" || text.indexOf("Нічний ВИМК") >= 0 || text.indexOf("нічний вимк") >= 0) {
             m_config.nc_enabled = false;
             ConfigManager::save(m_config);
             m_engine.triggerImmediateEval();

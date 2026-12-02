@@ -257,7 +257,9 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
       <div class="btn-grid">
         <button class="btn btn-green" onclick="sendCmd('on')">⚡ Увімкнути (SoftON)</button>
         <button class="btn btn-red" onclick="sendCmd('off')">🛑 Вимкнути (SoftOFF)</button>
-        <button id="btn-force-100" class="btn btn-purple" onclick="toggleForce100()">🔋 Зарядити до 100%</button>
+        <button id="btn-force-100" class="btn btn-purple" onclick="sendCmd('force_100')">🔋 Зарядити до 100%</button>
+        <button id="btn-cancel-100" class="btn btn-gray" onclick="sendCmd('cancel_100')">✖️ Скасувати 100%</button>
+        <button id="btn-night-toggle" class="btn btn-gray" onclick="toggleNightCharge()">🌙 Нічний заряд</button>
         <button class="btn btn-yellow" onclick="sendCmd('pause')">⏸️ Пауза автоматики</button>
         <button class="btn btn-blue" onclick="sendCmd('resume')">▶️ Старт автоматики</button>
         <button class="btn btn-gray" onclick="sendCmd('poll')">🔄 Опитати RS-485</button>
@@ -754,9 +756,10 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 <script>
 let cfgLoaded = false;
 let force100Active = false;
+let nightChargeEnabled = false;
 
-function toggleForce100() {
-  sendCmd(force100Active ? 'cancel_100' : 'force_100');
+function toggleNightCharge() {
+  sendCmd(nightChargeEnabled ? 'night_off' : 'night_on');
 }
 
 function showToast(msg, isErr=false) {
@@ -878,12 +881,17 @@ async function updateStatus() {
     document.getElementById('st-eval-cd').innerText = d.next_eval_s + ' с';
     document.getElementById('st-auto-thresholds').innerText = `SoftOFF ≥ ${d.cfg.soc_off}% | Заряд < ${d.cfg.soc_on}%`;
 
-    // Balancing & Night Charge UI badges + Force 100% button
+    // Balancing & Night Charge UI badges + Force/Cancel 100% & Night Toggle buttons
     force100Active = !!(d.force_100 || d.bal_pending);
-    const fBtn = document.getElementById('btn-force-100');
-    if (fBtn) {
-      fBtn.innerText = force100Active ? '✖️ Скасувати 100%' : '🔋 Зарядити до 100%';
-      fBtn.className = 'btn ' + (force100Active ? 'btn-red' : 'btn-purple');
+    nightChargeEnabled = !!(d.cfg && d.cfg.nc_en);
+    const cBtn = document.getElementById('btn-cancel-100');
+    if (cBtn) {
+      cBtn.className = 'btn ' + (force100Active ? 'btn-red' : 'btn-gray');
+    }
+    const nBtn = document.getElementById('btn-night-toggle');
+    if (nBtn) {
+      nBtn.innerText = nightChargeEnabled ? '🌙 Нічний: УВІМК' : '🌙 Нічний: ВИМК';
+      nBtn.className = 'btn ' + (nightChargeEnabled ? 'btn-blue' : 'btn-gray');
     }
     const bBal = document.getElementById('badge-bal');
     if (bBal) {
@@ -1504,6 +1512,20 @@ private:
             m_engine.cancelForceFullCharge();
             ok = true;
             msg = "✖️ Примусовий заряд до 100% скасовано";
+        } else if (action == "night_on") {
+            m_config.nc_enabled = true;
+            ConfigManager::save(m_config);
+            m_engine.triggerImmediateEval();
+            m_engine.addEventLog("web_night_on", "🌙 Нічний заряд УВІМКНЕНО з Web UI");
+            ok = true;
+            msg = "🌙 Нічний заряд (двозонний тариф) УВІМКНЕНО";
+        } else if (action == "night_off") {
+            m_config.nc_enabled = false;
+            ConfigManager::save(m_config);
+            m_engine.triggerImmediateEval();
+            m_engine.addEventLog("web_night_off", "🌙 Нічний заряд ВИМКНЕНО з Web UI");
+            ok = true;
+            msg = "🌙 Нічний заряд ВИМКНЕНО";
         } else if (action == "poll") {
             ok = m_modbus.pollAll(true);
             msg = ok ? "🔄 Всі регістри RS-485 успішно оновлено" : ("Помилка RS-485: " + m_modbus.getTelemetry().last_error);
