@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <time.h>
+#include <math.h>
 #include <vector>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -86,6 +88,46 @@ public:
     String getStableStatus() const { return m_stableStatus; }
     bool   isColdBlocked() const { return m_coldBatteryAlertSent; }
     bool   isAutomationEnabled() const { return m_config.auto_enabled; }
+    bool   isForceFullChargeActive() const { return m_forceFullCharge; }
+    String getForceFullSource() const { return m_forceFullSource; }
+    String getBalanceStatusText() const { return m_balStatusText; }
+    String getNightChargeState() const { return m_ncState; }
+    String getNightChargeStatusText() const { return m_ncStatusText; }
+    String getNightPlannedStartStr() const { return m_ncPlannedStart; }
+
+    void startForceFullCharge(const String& source = "manual") {
+        m_forceFullCharge  = true;
+        m_forceFullSource  = source;
+        m_forceFullStartMs = millis();
+        m_balHoldStartMs   = 0;
+        m_triggerImmediate = true;
+
+        String label = (source == "weekly")
+            ? "⚖️ ЩОТИЖНЕВЕ БАЛАНСУВАННЯ: Старт повного заряду до 100% (витримка " + String(m_config.bal_hold_min) + " хв)"
+            : "⚡ ПРИМУСОВИЙ ЗАРЯД ДО 100%: Активовано вручну (витримка " + String(m_config.bal_hold_min) + " хв, таймаут 24 год)";
+        addEventLog(source == "weekly" ? "weekly_bal_start" : "force_100_start", label);
+        enqueueTelegram("🔋 <b>" + String(source == "weekly" ? "ЩОТИЖНЕВЕ БАЛАНСУВАННЯ АКБ" : "ПРИМУСОВИЙ ЗАРЯД ДО 100%") + "</b>\n\n"
+                        "🎯 Ціль: <b>100% SOC</b> + витримка <b>" + String(m_config.bal_hold_min) + " хв</b>\n"
+                        "🔌 SoftOFF тимчасово заблоковано до завершення балансування.\n"
+                        "🕒 Час: " + DebugLogger::getFormattedTime());
+    }
+
+    void cancelForceFullCharge() {
+        if (!m_forceFullCharge) return;
+        m_forceFullCharge  = false;
+        m_forceFullSource  = "";
+        m_balHoldStartMs   = 0;
+        m_triggerImmediate = true;
+        addEventLog("force_100_cancel", "✖️ ПРИМУСОВИЙ ЗАРЯД ДО 100%: Скасовано, повернення до штатної автоматики");
+        enqueueTelegram("✖️ <b>ЗАРЯД ДО 100% / БАЛАНСУВАННЯ СКАСОВАНО</b>\n\n"
+                        "Повернення до штатних порогів автоматики (SoftOFF ≥ " + String(m_config.soc_off_threshold) + "%).\n"
+                        "🕒 Час: " + DebugLogger::getFormattedTime());
+    }
+
+    static String dayOfWeekNameUk(uint8_t dow) {
+        static const char* names[7] = {"Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"};
+        return (dow < 7) ? String(names[dow]) : "Нд";
+    }
 
     void setAutomationEnabled(bool en) {
         m_config.auto_enabled = en;
@@ -273,6 +315,9 @@ public:
             evaluateSolarPriorities(t);
         }
 
+        // 6.5. Weekly Balancing Scheduler + Force 100% Completion + Night Charge Smart Start
+        bool nightChargeDemand = evaluateBalancingAndNightCharge(t, soc, nowStr);
+
         if (!m_config.auto_enabled) {
             return;
         }
@@ -344,16 +389,26 @@ public:
             // === 2x СВІТЛО Є (GRID PRESENT / RESTORED) ===
             if (!running) {
                 // Inverter is currently OFF (SoftOFF / Bypass)
-                if (soc < m_config.soc_on_threshold) {
-                    // Needs Grid Charge (< 75%), check Winter Cold Battery Protection (< 3.0°C)
+                bool needChargeLowSoc = (soc < m_config.soc_on_threshold);
+                bool needChargeForce  = m_forceFullCharge;
+                bool needChargeNight  = (!needChargeForce && nightChargeDemand);
+
+                if (needChargeLowSoc || needChargeForce || needChargeNight) {
+                    String reasonShort = needChargeForce
+                        ? (m_forceFullSource == "weekly" ? "Щотижневе балансування 100%" : "Примусовий заряд до 100%")
+                        : (needChargeNight
+                            ? ("Нічний тариф (ціль " + String(m_config.nc_target_soc) + "%)")
+                            : ("АКБ " + String(soc) + "% < " + String(m_config.soc_on_threshold) + "%"));
+
+                    // Check Winter Cold Battery Protection (< 3.0°C)
                     if (tempBms > -30.0f && tempBms < m_config.cold_temp_threshold) {
                         addEventLog("trigger_inverter_on_grid_charge_blocked_cold",
-                                    "❄️ Холодний захист АКБ (" + String(tempBms, 1) + "°C < " + String(m_config.cold_temp_threshold, 1) + "°C): заряд заблоковано");
+                                    "❄️ Холодний захист АКБ (" + String(tempBms, 1) + "°C < " + String(m_config.cold_temp_threshold, 1) + "°C): заряд заблоковано [" + reasonShort + "]");
                         if (!m_coldBatteryAlertSent) {
                             m_coldBatteryAlertSent = true;
                             String msg = "❄️ <b>ХОЛОДНИЙ ЗАХИСТ АКБ: ЗАРЯДКУ ВІД МЕРЕЖІ ЗАБЛОКОВАНО</b>\n\n"
                                          "🌡️ Температура АКБ: <b>" + String(tempBms, 1) + " °C</b> (поріг безпеки: &lt; " + String(m_config.cold_temp_threshold, 1) + " °C)\n"
-                                         "🔋 Рівень заряду: <b>" + String(soc) + "%</b> (&lt; " + String(m_config.soc_on_threshold) + "%)\n"
+                                         "🔋 Рівень заряду: <b>" + String(soc) + "%</b> | Причина: " + reasonShort + "\n"
                                          "⚡ Мережа: СВІТЛО Є (" + String(v, 1) + "V)\n"
                                          "🛡️ <i>Захист LiFePO4: заряджання літієвих осередків при температурі нижче +3 °C викликає незворотну деградацію (металізацію літію).</i>\n"
                                          "🕒 Автозарядка відновиться після прогріву батареї до ≥ " + String(m_config.cold_temp_threshold + 1.0f, 1) + " °C.\n"
@@ -365,13 +420,13 @@ public:
                             m_coldBatteryAlertSent = false;
                         }
                         addEventLog("trigger_inverter_on_grid_charge",
-                                    "ACTION: Світло є, але АКБ " + String(soc) + "% < " + String(m_config.soc_on_threshold) + "% → SoftON для зарядки");
+                                    "ACTION: Світло є + " + reasonShort + " → SoftON для зарядки");
                         if (m_modbus.setPowerSwitch(true)) {
                             m_prevRunningState  = true;
                             m_restoredAlertSent = true;
-                            addEventLog("trigger_inverter_on_grid_charge_ok", "SUCCESS: Інвертор увімкнено для зарядки від мережі");
+                            addEventLog("trigger_inverter_on_grid_charge_ok", "SUCCESS: Інвертор увімкнено для зарядки (" + reasonShort + ")");
                             String msg = "🔋 <b>ІНВЕРТОР УВІМКНЕНО (ЗАРЯДКА ВІД МЕРЕЖІ)</b>\n\n"
-                                         "Причина: Інвертор ВИМКНЕНИЙ + «СВІТЛО Є» + Батарея " + String(soc) + "% &lt; " + String(m_config.soc_on_threshold) + "%\n"
+                                         "Причина: " + reasonShort + "\n"
                                          "Датчик: Power (RS-485)\n"
                                          "Статус: СВІТЛО Є (" + String(v, 1) + "V)\n"
                                          "Інвертор був: off\n"
@@ -383,13 +438,13 @@ public:
                             String err = m_modbus.getTelemetry().last_error;
                             addEventLog("trigger_inverter_on_grid_charge_failed", "❌ Помилка SoftON для зарядки: " + err);
                             enqueueTelegram("❌ <b>ПОМИЛКА УВІМКНЕННЯ ІНВЕРТОРА (ЗАРЯДКА)</b>\n\n"
-                                            "Причина: Інвертор OFF + «СВІТЛО Є» + Батарея " + String(soc) + "% &lt; " + String(m_config.soc_on_threshold) + "%\n"
+                                            "Причина: " + reasonShort + "\n"
                                             "Помилка: " + err + "\n"
                                             "Час: " + nowStr);
                         }
                     }
                 } else {
-                    // Inverter is OFF and SOC >= 75% (pure bypass)
+                    // Inverter is OFF and no charge trigger active (pure bypass)
                     if (tempBms >= m_config.cold_temp_threshold + 1.0f) {
                         m_coldBatteryAlertSent = false;
                     }
@@ -409,7 +464,15 @@ public:
                 }
             } else {
                 // Inverter is currently ON (Running)
-                if (soc >= m_config.soc_off_threshold) {
+                if (m_forceFullCharge) {
+                    // Force 100% / Weekly Balancing active -> Block SoftOFF until 100% + hold complete
+                    addEventLog("trigger_inverter_off_blocked_bal",
+                                "BLOCK: " + m_balStatusText + " (АКБ " + String(soc) + "%, I=" + String(t.battery_current, 1) + "А)");
+                } else if (nightChargeDemand) {
+                    // Night Tariff Charge active -> Block SoftOFF until nc_target_soc reached
+                    addEventLog("trigger_inverter_off_blocked_night",
+                                "BLOCK: 🌙 Нічний заряд триває (АКБ " + String(soc) + "% < цілі " + String(m_config.nc_target_soc) + "%)");
+                } else if (soc >= m_config.soc_off_threshold) {
                     // SOC >= 95% -> Turn OFF (SoftOFF)
                     addEventLog("trigger_inverter_off",
                                 "ACTION: 2× СВІТЛО Є + АКБ " + String(soc) + "% ≥ " + String(m_config.soc_off_threshold) + "% → Вимкнення (SoftOFF)...");
@@ -458,12 +521,154 @@ public:
         if (m_isFrozen && intervalMs > 15000UL) {
             intervalMs = 15000UL; // Faster 15s check when frozen
         }
-        if (m_lastEvalMs == 0 || (millis() - m_lastEvalMs >= intervalMs)) {
+        if (m_triggerImmediate || m_lastEvalMs == 0 || (millis() - m_lastEvalMs >= intervalMs)) {
+            m_triggerImmediate = false;
             evaluateNow();
         }
     }
 
 private:
+    bool evaluateBalancingAndNightCharge(const SandisolarTelemetry& t, int soc, const String& nowStr) {
+        time_t nowEpoch = time(nullptr);
+        bool hasNtp = (nowEpoch > 1700000000);
+        struct tm tmNow;
+        if (hasNtp) {
+            localtime_r(&nowEpoch, &tmNow);
+        }
+
+        // --- A. Weekly Balancing & Manual Force 100% ---
+        if (m_forceFullCharge) {
+            // 24h safety timeout
+            if ((millis() - m_forceFullStartMs) >= 86400000UL) {
+                m_forceFullCharge = false;
+                m_forceFullSource = "";
+                m_balHoldStartMs  = 0;
+                addEventLog("force_100_timeout", "⏱️ Таймаут 24 год: примусовий заряд до 100% завершено автоматично");
+                enqueueTelegram("⏱️ <b>ТАЙМАУТ ЗАРЯДУ ДО 100% (24 ГОД)</b>\nПовернення до штатної автоматики.\n🕒 Час: " + nowStr);
+            } else if (soc >= 100) {
+                if (m_balHoldStartMs == 0) {
+                    m_balHoldStartMs = millis();
+                    addEventLog("bal_hold_start", "⚖️ Досягнуто 100% SOC — витримка балансування (" + String(m_config.bal_hold_min) + " хв)");
+                }
+                uint32_t heldMin = (millis() - m_balHoldStartMs) / 60000UL;
+                bool tailDone = (heldMin >= 10 && fabsf(t.battery_current) < 1.5f);
+                if (m_config.bal_hold_min == 0 || heldMin >= m_config.bal_hold_min || tailDone) {
+                    String srcLabel = (m_forceFullSource == "weekly") ? "Щотижневе балансування" : "Примусовий заряд до 100%";
+                    m_forceFullCharge = false;
+                    m_forceFullSource = "";
+                    m_balHoldStartMs  = 0;
+                    addEventLog("force_100_done", "✅ " + srcLabel + " завершено (100%, витримка " + String(heldMin) + " хв)");
+                    enqueueTelegram("✅ <b>" + srcLabel + " ЗАВЕРШЕНО!</b>\n\n"
+                                    "🔋 Батарея: <b>100%</b> (" + String(t.battery_voltage, 2) + " В, " + String(t.battery_current, 1) + " А)\n"
+                                    "⏱️ Витримка балансування: <b>" + String(heldMin) + " хв</b>\n"
+                                    "🔌 Повернення до штатного режиму SoftOFF.\n"
+                                    "🕒 Час: " + nowStr);
+                } else {
+                    m_balStatusText = "⚖️ Балансування 100% (" + String(heldMin) + "/" + String(m_config.bal_hold_min) + " хв)";
+                }
+            } else {
+                if (soc < 98) m_balHoldStartMs = 0;
+                m_balStatusText = (m_forceFullSource == "weekly")
+                    ? ("⚖️ Щотижневе балансування → 100% (зараз " + String(soc) + "%)")
+                    : ("⚡ Заряд до 100% (ручний, зараз " + String(soc) + "%)");
+            }
+        }
+
+        // Check weekly schedule trigger (only if not already active)
+        if (!m_forceFullCharge) {
+            if (m_config.bal_enabled) {
+                char schedBuf[32];
+                snprintf(schedBuf, sizeof(schedBuf), "%s %02u:00", dayOfWeekNameUk(m_config.bal_day_of_week).c_str(), (unsigned)m_config.bal_hour);
+                if (!hasNtp) {
+                    m_balStatusText = "Очікування NTP (" + String(schedBuf) + ")";
+                } else {
+                    if (m_config.auto_enabled &&
+                        tmNow.tm_wday == m_config.bal_day_of_week &&
+                        tmNow.tm_hour == m_config.bal_hour &&
+                        m_lastBalYday != tmNow.tm_yday) {
+                        m_lastBalYday = tmNow.tm_yday;
+                        startForceFullCharge("weekly");
+                        m_balStatusText = "⚖️ Щотижневе балансування → 100%";
+                    } else {
+                        m_balStatusText = "За розкладом: " + String(schedBuf) + " (+" + String(m_config.bal_hold_min) + "хв)";
+                    }
+                }
+            } else {
+                m_balStatusText = "Вимкнено";
+            }
+        }
+
+        // --- B. Night Tariff Charge with Smart Start ---
+        bool nightChargeDemand = false;
+        if (!m_config.nc_enabled) {
+            m_ncState = "OFF";
+            m_ncStatusText = "Вимкнено";
+            m_ncPlannedStart = "—";
+            return false;
+        }
+        if (!hasNtp) {
+            m_ncState = "NO_NTP";
+            m_ncStatusText = "Очікування NTP";
+            m_ncPlannedStart = "—";
+            return false;
+        }
+
+        int nowMin   = tmNow.tm_hour * 60 + tmNow.tm_min;
+        int startMin = (int)m_config.nc_start_hour * 60;
+        int endMin   = (int)m_config.nc_end_hour * 60;
+        bool inNightWindow = false;
+        if (startMin < endMin) {
+            inNightWindow = (nowMin >= startMin && nowMin < endMin);
+        } else if (startMin > endMin) {
+            inNightWindow = (nowMin >= startMin || nowMin < endMin);
+        } else {
+            inNightWindow = true;
+        }
+
+        char winBuf[24];
+        snprintf(winBuf, sizeof(winBuf), "%02u:00–%02u:00", (unsigned)m_config.nc_start_hour, (unsigned)m_config.nc_end_hour);
+
+        if (!inNightWindow) {
+            m_ncState = "DAY";
+            m_ncStatusText = "☀️ День (ніч " + String(winBuf) + ")";
+            m_ncPlannedStart = "—";
+            return false;
+        }
+
+        if (soc >= m_config.nc_target_soc) {
+            m_ncState = "DONE";
+            m_ncStatusText = "✅ Ціль " + String(m_config.nc_target_soc) + "% досягнуто";
+            m_ncPlannedStart = "—";
+            return false;
+        }
+
+        int remMin = (endMin - nowMin + 1440) % 1440;
+        if (remMin == 0) remMin = 1440;
+
+        float effA = (t.ac_grid_charge_a >= 5.0f) ? t.ac_grid_charge_a : 20.0f;
+        if (t.bms_max_charge_a >= 5.0f && t.bms_max_charge_a < effA) {
+            effA = t.bms_max_charge_a;
+        }
+        float neededAh  = ((float)(m_config.nc_target_soc - soc) / 100.0f) * m_config.battery_capacity_ah;
+        float neededMin = (neededAh / effA) * 60.0f + (float)m_config.nc_margin_min;
+
+        int planStartMin = (endMin - ((int)ceilf(neededMin) % 1440) + 1440) % 1440;
+        char planBuf[16];
+        snprintf(planBuf, sizeof(planBuf), "%02d:%02d", planStartMin / 60, planStartMin % 60);
+        m_ncPlannedStart = String(planBuf);
+
+        if (!m_config.nc_smart_start || (float)remMin <= neededMin) {
+            nightChargeDemand = true;
+            m_ncState = "CHARGING";
+            m_ncStatusText = "🌙 Нічний заряд → " + String(m_config.nc_target_soc) + "% (I≈" + String(effA, 0) + "А)";
+        } else {
+            m_ncState = "WAITING";
+            m_ncStatusText = "⏳ Розумний старт ~" + m_ncPlannedStart + " (ціль " + String(m_config.nc_target_soc) + "%)";
+        }
+
+        return nightChargeDemand;
+    }
+
     void evaluateSolarPriorities(const SandisolarTelemetry& t) {
         int soc = t.battery_soc;
         // 1. SOC < 25% -> Output Priority to UTI (1)
@@ -519,4 +724,18 @@ private:
     String   m_lastActionText      = "Очікування першого циклу автоматики...";
     String   m_lastEventType       = "init";
     String   m_lastEventTime       = "—";
+
+    // Weekly Balancing & Force 100% state
+    bool     m_forceFullCharge     = false;
+    String   m_forceFullSource     = "";
+    uint32_t m_forceFullStartMs    = 0;
+    uint32_t m_balHoldStartMs      = 0;
+    int      m_lastBalYday         = -1;
+    bool     m_triggerImmediate    = false;
+    String   m_balStatusText       = "Вимкнено";
+
+    // Night Tariff Charge state
+    String   m_ncState             = "OFF";
+    String   m_ncStatusText        = "Вимкнено";
+    String   m_ncPlannedStart      = "—";
 };

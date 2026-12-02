@@ -94,6 +94,7 @@ body { background: var(--bg); color: var(--text); padding: 14px; min-height: 100
 .btn-red { background: linear-gradient(135deg, #dc2626, #ef4444); }
 .btn-yellow { background: linear-gradient(135deg, #d97706, #f59e0b); }
 .btn-blue { background: linear-gradient(135deg, #0284c7, #2563eb); }
+.btn-purple { background: linear-gradient(135deg, #7c3aed, #a855f7); }
 .btn-gray { background: rgba(51, 65, 85, 0.85); border: 1px solid var(--border); }
 
 .param-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
@@ -248,10 +249,15 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
     <!-- Quick Action Buttons -->
     <div class="card">
       <h2>🕹️ Швидке керування інвертором та автоматикою</h2>
-      <p id="last-action-line" style="font-size:0.82rem; color:#cbd5e1; margin-bottom:12px;">Остання дія: --</p>
+      <p id="last-action-line" style="font-size:0.82rem; color:#cbd5e1; margin-bottom:8px;">Остання дія: --</p>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+        <span id="badge-bal" class="badge b-blue">⚖️ Балансування: --</span>
+        <span id="badge-nc" class="badge b-blue">🌙 Нічний заряд: --</span>
+      </div>
       <div class="btn-grid">
         <button class="btn btn-green" onclick="sendCmd('on')">⚡ Увімкнути (SoftON)</button>
         <button class="btn btn-red" onclick="sendCmd('off')">🛑 Вимкнути (SoftOFF)</button>
+        <button id="btn-force-100" class="btn btn-purple" onclick="toggleForce100()">🔋 Зарядити до 100%</button>
         <button class="btn btn-yellow" onclick="sendCmd('pause')">⏸️ Пауза автоматики</button>
         <button class="btn btn-blue" onclick="sendCmd('resume')">▶️ Старт автоматики</button>
         <button class="btn btn-gray" onclick="sendCmd('poll')">🔄 Опитати RS-485</button>
@@ -677,6 +683,44 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
               <button type="button" class="btn btn-gray" onclick="sendCmd('reset_ts_key')">↩️ Скинути на вшитий ключ</button>
             </div>
           </div>
+
+          <div class="param-item">
+            <div class="param-head"><span>5. ⚖️ Балансування АКБ та 🌙 Нічний заряд</span></div>
+            <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px;">
+              <input type="checkbox" id="cfg-bal-en" style="width:auto;"> Щотижневе балансування (заряд до 100%)
+            </label>
+            <div class="param-ctrl">
+              <div style="width:40%;">
+                <label style="font-size:0.74rem; color:var(--muted);">День тижня:</label>
+                <select id="cfg-bal-dow">
+                  <option value="0">Неділя</option>
+                  <option value="1">Понеділок</option>
+                  <option value="2">Вівторок</option>
+                  <option value="3">Середа</option>
+                  <option value="4">Четвер</option>
+                  <option value="5">П'ятниця</option>
+                  <option value="6">Субота</option>
+                </select>
+              </div>
+              <div style="width:30%;"><label style="font-size:0.74rem; color:var(--muted);">Година:</label><input type="number" id="cfg-bal-hr" min="0" max="23"></div>
+              <div style="width:30%;"><label style="font-size:0.74rem; color:var(--muted);">Витримка (хв):</label><input type="number" id="cfg-bal-hld" min="0" max="180"></div>
+            </div>
+            <hr style="border:0; border-top:1px solid rgba(148,163,184,0.2); margin:8px 0;">
+            <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px;">
+              <input type="checkbox" id="cfg-nc-en" style="width:auto;"> Нічний заряд від мережі (двозонний тариф)
+            </label>
+            <div class="param-ctrl">
+              <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Початок ночі (год):</label><input type="number" id="cfg-nc-st" min="0" max="23"></div>
+              <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Кінець ночі (год):</label><input type="number" id="cfg-nc-end" min="0" max="23"></div>
+            </div>
+            <div class="param-ctrl">
+              <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Цільовий SOC (%):</label><input type="number" id="cfg-nc-soc" min="50" max="100"></div>
+              <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Запас часу (хв):</label><input type="number" id="cfg-nc-mrg" min="0" max="120"></div>
+            </div>
+            <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px; margin-top:4px;">
+              <input type="checkbox" id="cfg-nc-smrt" style="width:auto;"> 🧠 «Розумний старт» (закінчити перед кінцем ночі)
+            </label>
+          </div>
         </div>
 
         <div style="margin-top:14px; display:flex; gap:10px; flex-wrap:wrap;">
@@ -704,6 +748,11 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
 
 <script>
 let cfgLoaded = false;
+let force100Active = false;
+
+function toggleForce100() {
+  sendCmd(force100Active ? 'cancel_100' : 'force_100');
+}
 
 function showToast(msg, isErr=false) {
   const t = document.getElementById('toast');
@@ -823,6 +872,24 @@ async function updateStatus() {
 
     document.getElementById('st-eval-cd').innerText = d.next_eval_s + ' с';
     document.getElementById('st-auto-thresholds').innerText = `SoftOFF ≥ ${d.cfg.soc_off}% | Заряд < ${d.cfg.soc_on}%`;
+
+    // Balancing & Night Charge UI badges + Force 100% button
+    force100Active = !!d.force_100;
+    const fBtn = document.getElementById('btn-force-100');
+    if (fBtn) {
+      fBtn.innerText = force100Active ? '✖️ Скасувати 100%' : '🔋 Зарядити до 100%';
+      fBtn.className = 'btn ' + (force100Active ? 'btn-red' : 'btn-purple');
+    }
+    const bBal = document.getElementById('badge-bal');
+    if (bBal) {
+      bBal.innerText = '⚖️ Балансування: ' + (d.bal_status || 'Вимкнено');
+      bBal.className = 'badge ' + (force100Active ? 'b-purple' : (d.cfg.bal_en ? 'b-green' : 'b-blue'));
+    }
+    const bNc = document.getElementById('badge-nc');
+    if (bNc) {
+      bNc.innerText = '🌙 Нічний заряд: ' + (d.nc_status || 'Вимкнено');
+      bNc.className = 'badge ' + (d.nc_state === 'CHARGING' ? 'b-green' : (d.nc_state === 'WAITING' ? 'b-yellow' : 'b-blue'));
+    }
     const auB = document.getElementById('st-auto-badge');
     if (d.frozen) { auB.className = 'badge b-red'; auB.innerText = 'Freeze State!'; }
     else if (d.auto_en) { auB.className = 'badge b-green'; auB.innerText = 'Автоматика АКТИВНА'; }
@@ -921,6 +988,16 @@ async function updateStatus() {
       document.getElementById('cfg-tg-allow').value = d.cfg.tg_allow;
       document.getElementById('cfg-ts-en').checked = d.cfg.ts_en;
       document.getElementById('cfg-ts-host').value = d.cfg.ts_host;
+      document.getElementById('cfg-bal-en').checked = d.cfg.bal_en;
+      document.getElementById('cfg-bal-dow').value = d.cfg.bal_dow;
+      document.getElementById('cfg-bal-hr').value = d.cfg.bal_hr;
+      document.getElementById('cfg-bal-hld').value = d.cfg.bal_hld;
+      document.getElementById('cfg-nc-en').checked = d.cfg.nc_en;
+      document.getElementById('cfg-nc-st').value = d.cfg.nc_st;
+      document.getElementById('cfg-nc-end').value = d.cfg.nc_end;
+      document.getElementById('cfg-nc-soc').value = d.cfg.nc_soc;
+      document.getElementById('cfg-nc-smrt').checked = d.cfg.nc_smrt;
+      document.getElementById('cfg-nc-mrg').value = d.cfg.nc_mrg;
       if (d.is_ap) {
         const btns = document.querySelectorAll('.tab-btn');
         openTab('tab-settings', btns[btns.length - 1]);
@@ -1005,7 +1082,17 @@ async function saveSettings(ev) {
     tg_allow: document.getElementById('cfg-tg-allow').value,
     ts_en: document.getElementById('cfg-ts-en').checked,
     ts_host: document.getElementById('cfg-ts-host').value,
-    ts_key: document.getElementById('cfg-ts-key').value.trim()
+    ts_key: document.getElementById('cfg-ts-key').value.trim(),
+    bal_en: document.getElementById('cfg-bal-en').checked,
+    bal_dow: parseInt(document.getElementById('cfg-bal-dow').value),
+    bal_hr: parseInt(document.getElementById('cfg-bal-hr').value),
+    bal_hld: parseInt(document.getElementById('cfg-bal-hld').value),
+    nc_en: document.getElementById('cfg-nc-en').checked,
+    nc_st: parseInt(document.getElementById('cfg-nc-st').value),
+    nc_end: parseInt(document.getElementById('cfg-nc-end').value),
+    nc_soc: parseInt(document.getElementById('cfg-nc-soc').value),
+    nc_smrt: document.getElementById('cfg-nc-smrt').checked,
+    nc_mrg: parseInt(document.getElementById('cfg-nc-mrg').value)
   };
   try {
     const res = await fetch('/api/settings', {
@@ -1107,6 +1194,7 @@ public:
         }
 
         m_server.on("/", HTTP_GET, [this]() {
+            m_server.sendHeader("Cache-Control", "no-store");
             sendProgmemChunked(DASHBOARD_HTML);
         });
 
@@ -1275,6 +1363,12 @@ private:
         doc["consecutive"] = m_engine.getConsecutiveCount();
         doc["next_eval_s"] = m_engine.getSecondsUntilNextEval();
         doc["last_action"] = m_engine.getLastAction();
+        doc["force_100"]   = m_engine.isForceFullChargeActive();
+        doc["force_src"]   = m_engine.getForceFullSource();
+        doc["bal_status"]  = m_engine.getBalanceStatusText();
+        doc["nc_state"]    = m_engine.getNightChargeState();
+        doc["nc_status"]   = m_engine.getNightChargeStatusText();
+        doc["nc_plan"]     = m_engine.getNightPlannedStartStr();
 
         doc["tx_cnt"]      = t.tx_count;
         doc["rx_cnt"]      = t.rx_count;
@@ -1343,6 +1437,16 @@ private:
         cfg["ts_en"]     = m_config.ts_enabled;
         cfg["ts_host"]   = m_config.ts_hostname;
         cfg["ts_custom"] = m_config.hasCustomTailscaleKey();
+        cfg["bal_en"]    = m_config.bal_enabled;
+        cfg["bal_dow"]   = m_config.bal_day_of_week;
+        cfg["bal_hr"]    = m_config.bal_hour;
+        cfg["bal_hld"]   = m_config.bal_hold_min;
+        cfg["nc_en"]     = m_config.nc_enabled;
+        cfg["nc_st"]     = m_config.nc_start_hour;
+        cfg["nc_end"]    = m_config.nc_end_hour;
+        cfg["nc_soc"]    = m_config.nc_target_soc;
+        cfg["nc_smrt"]   = m_config.nc_smart_start;
+        cfg["nc_mrg"]    = m_config.nc_margin_min;
 
         JsonArray evArr = doc["events"].to<JsonArray>();
         auto logs = m_engine.getEventLogs();
@@ -1380,6 +1484,14 @@ private:
             m_engine.setAutomationEnabled(true);
             ok = true;
             msg = "▶️ Автоматику відновлено";
+        } else if (action == "force_100") {
+            m_engine.startForceFullCharge("manual");
+            ok = true;
+            msg = "🔋 Запущено примусовий заряд АКБ до 100% (балансування)";
+        } else if (action == "cancel_100") {
+            m_engine.cancelForceFullCharge();
+            ok = true;
+            msg = "✖️ Примусовий заряд до 100% скасовано";
         } else if (action == "poll") {
             ok = m_modbus.pollAll(true);
             msg = ok ? "🔄 Всі регістри RS-485 успішно оновлено" : ("Помилка RS-485: " + m_modbus.getTelemetry().last_error);
@@ -1515,6 +1627,18 @@ private:
         m_config.eval_interval_s     = constrain((int)(doc["eval_s"] | m_config.eval_interval_s), 5, 600);
         m_config.battery_capacity_ah = doc["cap_ah"] | m_config.battery_capacity_ah;
         m_config.solar_prio_auto     = doc["sol_auto"] | false;
+
+        m_config.bal_enabled         = doc["bal_en"]  | false;
+        m_config.bal_day_of_week     = (uint8_t)constrain((int)(doc["bal_dow"] | m_config.bal_day_of_week), 0, 6);
+        m_config.bal_hour            = (uint8_t)constrain((int)(doc["bal_hr"]  | m_config.bal_hour), 0, 23);
+        m_config.bal_hold_min        = (uint16_t)constrain((int)(doc["bal_hld"] | m_config.bal_hold_min), 0, 180);
+
+        m_config.nc_enabled          = doc["nc_en"]   | false;
+        m_config.nc_start_hour       = (uint8_t)constrain((int)(doc["nc_st"]   | m_config.nc_start_hour), 0, 23);
+        m_config.nc_end_hour         = (uint8_t)constrain((int)(doc["nc_end"]  | m_config.nc_end_hour), 0, 23);
+        m_config.nc_target_soc       = constrain((int)(doc["nc_soc"] | m_config.nc_target_soc), 50, 100);
+        m_config.nc_smart_start      = doc["nc_smrt"] | true;
+        m_config.nc_margin_min       = (uint8_t)constrain((int)(doc["nc_mrg"]  | m_config.nc_margin_min), 0, 120);
 
         m_config.rs485_rx_pin    = newRx;
         m_config.rs485_tx_pin    = newTx;

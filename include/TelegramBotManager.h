@@ -330,12 +330,15 @@ private:
                "  • Вимкнення (SoftOFF) при поверненні світла: <b>SOC ≥ " + String(m_config.soc_off_threshold) + "%</b>\n"
                "  • Примусовий заряд при наявності світла: <b>SOC &lt; " + String(m_config.soc_on_threshold) + "%</b>\n"
                "  • Зимовий захист АКБ від холоду: <b>&lt; " + String(m_config.cold_temp_threshold, 1) + " °C</b> (" + coldState + ")\n"
-               "  • Поріг розпізнавання аварії мережі: <b>&lt; " + String(m_config.grid_v_threshold, 1) + " В</b> (2 цикли по " + String(m_config.eval_interval_s) + " с)\n\n"
+               "  • Поріг розпізнавання аварії мережі: <b>&lt; " + String(m_config.grid_v_threshold, 1) + " В</b> (2 цикли по " + String(m_config.eval_interval_s) + " с)\n"
+               "  • ⚖️ <b>Балансування АКБ:</b> " + m_engine.getBalanceStatusText() + "\n"
+               "  • 🌙 <b>Нічний заряд:</b> " + m_engine.getNightChargeStatusText() + "\n\n"
                "📝 <b>Остання зафіксована подія:</b>\n"
                "<code>" + m_engine.getLastEventTime() + " | " + m_engine.getLastAction() + "</code>\n\n"
                "🕹 <b>Команди керування з чату:</b>\n"
                "• /on або кнопка <b>🟢 SoftON</b> — Увімкнути інвертор\n"
                "• /off або кнопка <b>🛑 SoftOFF</b> — Вимкнути (Байпас)\n"
+               "• /charge100 / /cancel100 — Примусовий заряд до 100% (балансування) / скасувати\n"
                "• /auto_on / /auto_off — Увімкнути / призупинити автоматику\n"
                "• <code>/ac_curr 30</code> — Встановити струм заряду від мережі (А)\n"
                "• <code>/soc_off 95</code> — Встановити поріг SoftOFF (%)\n"
@@ -355,6 +358,7 @@ private:
                "• <b>/auto</b> — Стан, пороги та журнал автоматики SoftOFF\n"
                "• <b>/on</b> (🟢 SoftON) — Примусово увімкнути генерацію інвертора\n"
                "• <b>/off</b> (🛑 SoftOFF) — Перевести інвертор у SoftOFF (чистий байпас)\n"
+               "• <b>/charge100</b> / <b>/cancel100</b> — Зарядити до 100% (балансування) / скасувати\n"
                "• <b>/auto_on</b> / <b>/auto_off</b> — Увімк./вимк. автоматичне керування\n"
                "• <b>/log</b> — Останні 25 рядків системного логу (інженерна діагностика)\n"
                "• <b>/swap</b> — Поміняти місцями піни RS-485 RX ↔ TX (GPIO 17 ↔ 18)\n"
@@ -403,6 +407,12 @@ private:
         } else if (cmd == "/auto_off") {
             m_engine.setAutomationEnabled(false);
             sendMessage(chatId, "⏸ <b>Автоматичне керування ПРИЗУПИНЕНО (режим моніторингу).</b>", true);
+        } else if (cmd == "/charge100" || cmd == "/balance") {
+            m_engine.startForceFullCharge("manual");
+            sendMessage(chatId, "🔋 <b>Запущено примусовий заряд АКБ до 100% (балансування)!</b>\nSoftOFF заблоковано до 100% + витримка " + String(m_config.bal_hold_min) + " хв.\nДля скасування: /cancel100", true);
+        } else if (cmd == "/cancel100") {
+            m_engine.cancelForceFullCharge();
+            sendMessage(chatId, "✖️ <b>Примусовий заряд до 100% скасовано.</b>\nПовернення до штатної автоматики.", true);
         } else if (cmd.startsWith("/ac_curr ")) {
             float val = cmd.substring(9).toFloat();
             if (val >= 0.0f && val <= 100.0f) {

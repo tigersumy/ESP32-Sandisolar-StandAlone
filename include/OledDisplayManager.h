@@ -401,8 +401,19 @@ private:
                  (unsigned long)(t.rx_count % 10000),
                  (unsigned long)(t.err_count % 1000));
         char autoStr[24];
-        snprintf(autoStr, sizeof(autoStr), "OFF>=%d%% ON<%d%% %us",
-                 cfg.soc_off_threshold, cfg.soc_on_threshold, (unsigned)engine.getSecondsUntilNextEval());
+        if (engine.isForceFullChargeActive()) {
+            snprintf(autoStr, sizeof(autoStr), "BAL->100%% ON<%d%% %us",
+                     cfg.soc_on_threshold, (unsigned)engine.getSecondsUntilNextEval());
+        } else if (engine.getNightChargeState() == "CHARGING") {
+            snprintf(autoStr, sizeof(autoStr), "NC->%d%% CHG %us",
+                     cfg.nc_target_soc, (unsigned)engine.getSecondsUntilNextEval());
+        } else if (engine.getNightChargeState() == "WAITING") {
+            snprintf(autoStr, sizeof(autoStr), "NC@%s ->%d%%",
+                     engine.getNightPlannedStartStr().c_str(), cfg.nc_target_soc);
+        } else {
+            snprintf(autoStr, sizeof(autoStr), "OFF>=%d%% ON<%d%% %us",
+                     cfg.soc_off_threshold, cfg.soc_on_threshold, (unsigned)engine.getSecondsUntilNextEval());
+        }
         char wifiStr[24];
         snprintf(wifiStr, sizeof(wifiStr), "WiFi: %ddBm Up:%lum", WiFi.RSSI(), (unsigned long)(millis() / 60000UL));
 

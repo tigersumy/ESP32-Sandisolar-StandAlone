@@ -46,6 +46,20 @@ struct AppConfig {
     bool     solar_prio_auto         = false;  // Optional SOC-based SBU/UTI & OSO/SNU switching
     bool     freeze_emergency_softon = false;  // Optional emergency SoftON on communication freeze
 
+    // Weekly Battery Balancing (100% full charge + hold on schedule)
+    bool     bal_enabled             = false;  // Weekly full-charge balancing schedule
+    uint8_t  bal_day_of_week         = 0;      // 0=Sun, 1=Mon, ..., 6=Sat (tm_wday)
+    uint8_t  bal_hour                = 2;      // 0..23 local hour to start balancing
+    uint16_t bal_hold_min            = 30;     // Minutes to hold at 100% SOC before SoftOFF (0..180)
+
+    // Night Tariff Charge with Smart Start (Dual-Zone Meter)
+    bool     nc_enabled              = false;  // Enable night tariff grid charge
+    uint8_t  nc_start_hour           = 23;     // Night window start hour (0..23)
+    uint8_t  nc_end_hour             = 7;      // Night window end hour (0..23)
+    int      nc_target_soc           = 95;     // Target SOC during night tariff (50..100%)
+    bool     nc_smart_start          = true;   // Delay start to finish right before nc_end_hour
+    uint8_t  nc_margin_min           = 30;     // Safety margin before night window ends (min)
+
     // Telegram Bot & Notifications (Disabled by default, configured in Web UI)
     bool     tg_enabled      = false;
     String   tg_bot_token    = "";
@@ -114,6 +128,25 @@ public:
         cfg.solar_prio_auto         = prefs.getBool("sol_auto", false);
         cfg.freeze_emergency_softon = prefs.getBool("frz_on", false);
 
+        cfg.bal_enabled             = prefs.getBool("bal_en", false);
+        cfg.bal_day_of_week         = prefs.getUChar("bal_dow", 0);
+        if (cfg.bal_day_of_week > 6) cfg.bal_day_of_week = 0;
+        cfg.bal_hour                = prefs.getUChar("bal_hr", 2);
+        if (cfg.bal_hour > 23) cfg.bal_hour = 2;
+        cfg.bal_hold_min            = prefs.getUShort("bal_hld", 30);
+        if (cfg.bal_hold_min > 180) cfg.bal_hold_min = 180;
+
+        cfg.nc_enabled              = prefs.getBool("nc_en", false);
+        cfg.nc_start_hour           = prefs.getUChar("nc_st", 23);
+        if (cfg.nc_start_hour > 23) cfg.nc_start_hour = 23;
+        cfg.nc_end_hour             = prefs.getUChar("nc_end", 7);
+        if (cfg.nc_end_hour > 23) cfg.nc_end_hour = 7;
+        cfg.nc_target_soc           = prefs.getInt("nc_soc", 95);
+        if (cfg.nc_target_soc < 50 || cfg.nc_target_soc > 100) cfg.nc_target_soc = 95;
+        cfg.nc_smart_start          = prefs.getBool("nc_smrt", true);
+        cfg.nc_margin_min           = prefs.getUChar("nc_mrg", 30);
+        if (cfg.nc_margin_min > 120) cfg.nc_margin_min = 30;
+
         cfg.tg_enabled     = prefs.getBool("tg_en", false);
         cfg.tg_bot_token   = prefs.getString("tg_tok", "");
         cfg.tg_chat_id     = prefs.getString("tg_chat", "");
@@ -158,6 +191,18 @@ public:
         prefs.putFloat("cap_ah", cfg.battery_capacity_ah);
         prefs.putBool("sol_auto", cfg.solar_prio_auto);
         prefs.putBool("frz_on", cfg.freeze_emergency_softon);
+
+        prefs.putBool("bal_en", cfg.bal_enabled);
+        prefs.putUChar("bal_dow", cfg.bal_day_of_week);
+        prefs.putUChar("bal_hr", cfg.bal_hour);
+        prefs.putUShort("bal_hld", cfg.bal_hold_min);
+
+        prefs.putBool("nc_en", cfg.nc_enabled);
+        prefs.putUChar("nc_st", cfg.nc_start_hour);
+        prefs.putUChar("nc_end", cfg.nc_end_hour);
+        prefs.putInt("nc_soc", cfg.nc_target_soc);
+        prefs.putBool("nc_smrt", cfg.nc_smart_start);
+        prefs.putUChar("nc_mrg", cfg.nc_margin_min);
 
         prefs.putBool("tg_en", cfg.tg_enabled);
         prefs.putString("tg_tok", cfg.tg_bot_token);
