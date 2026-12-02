@@ -23,13 +23,18 @@ A fully autonomous, server-free controller and remote diagnostic gateway for the
   * **Grid Present + `SOC ≥ 95%`:** switches inverter to **`SoftOFF` (`reg 0 = 0`, pure bypass)** to save idle power + Telegram alert.
   * **Grid Present + Inverter OFF + `SOC < 75%`:** automatically sends **`SoftON`** to recharge the battery from the grid.
   * **❄️ LiFePO4 Cold Protection (`T4 < 3.0 °C`):** blocks automated grid charging when battery is cold (resumes with hysteresis at `≥ 4.0 °C`).
+  * **⚖️ Bi-Weekly Battery Balancing (every `14 days`) + One-Tap "Charge to 100%":**
+    * On schedule (default: every `14 days`, Sunday `02:00`) or manually, charges battery to `100% SOC` + `30 min` hold (or until tail current `< 1.5 A` after 10 min).
+    * **Automatic temporary `Reg 139` (`Battery Charge Stop SOC`) override:** if the inverter has a daily limit `< 100%` (e.g. `96%`), the controller saves it to NVS, temporarily raises `Reg 139 → 100%`, and restores it upon completion, cancellation, or reboot.
+    * **Grid-outage deferral & resume:** if grid power is absent at trigger time or drops mid-cycle, balancing is persisted in NVS (`bal_pending`) and automatically resumes once stable grid power (`2× Grid ON`) returns.
+  * **🌙 Night Tariff Charge with Smart Start (Dual-Zone Meter):** calculates charge duration from effective current and battery capacity and delays start inside the night window to finish right before morning.
   * **🪫 Low Battery Step Alerts:** one-shot Telegram alerts at `≤ 50%`, `40%`, `30%`, `20%`, `10%` (resets above `53%`).
   * **🛡️ Freeze State:** automatically freezes switching decisions if RS-485 communication is lost.
 * **Modern 6-Tab Dark Web UI (Port `80`, Captive Portal, Web OTA `/update`):**
-  * Live energy flow diagram, battery/BMS telemetry, inverter mode & register controls, automation event log, built-in **RS-485 Modbus Tester & HEX Packet Tracer**, Wi-Fi scanner in AP mode (`Sandisolar-S3-Setup` → `http://192.168.4.1`), and **Web OTA** firmware updates.
+  * Live energy flow diagram, battery/BMS telemetry, inverter mode & register controls, **"Charge to 100%" / "Cancel 100%"** toggle, automation event log, built-in **RS-485 Modbus Tester & HEX Packet Tracer**, Wi-Fi scanner in AP mode (`Sandisolar-S3-Setup` → `http://192.168.4.1`), and **Web OTA** firmware updates.
 * **Two-Way Interactive Telegram Bot:**
-  * Persistent 9-button keyboard (`Status`, `Battery + ETA`, `Grid`, `Solar`, `Load`, `Temperatures`, `Automation`, `SoftON`, `SoftOFF`).
-  * Control & engineering commands: `/on`, `/off`, `/auto_on`, `/auto_off`, `/ac_curr <A>`, `/max_curr <A>`, `/soc_off <%>`, `/soc_on <%>`, `/log`, `/swap`, `/raw <fc> <addr> <cnt>`, `/trace_on`, `/trace_off`, `/reboot`.
+  * Persistent quick-access keyboard (`Status`, `Battery + ETA`, `Grid`, `Solar`, `Load`, `Temperatures`, `Automation`, `SoftON`, `SoftOFF`).
+  * Control & engineering commands: `/on`, `/off`, `/auto_on`, `/auto_off`, `/charge100`, `/balance`, `/cancel100`, `/ac_curr <A>`, `/max_curr <A>`, `/soc_off <%>`, `/soc_on <%>`, `/log`, `/swap`, `/raw <fc> <addr> <cnt>`, `/trace_on`, `/trace_off`, `/reboot`.
 * **Tailscale WireGuard VPN + Lightweight Remote Console (No Port Forwarding):**
   * Built-in `MicroLink` Tailscale client running in 8 MB PSRAM — direct access via `http://100.x.y.z/` from anywhere.
   * Supports an optional compile-time diagnostic key via git-ignored `include/secrets.h`, a user-provided custom Tailscale Auth Key in Web UI, or completely disabling Tailscale.
