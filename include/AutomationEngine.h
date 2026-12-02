@@ -102,12 +102,21 @@ public:
         m_balHoldStartMs   = 0;
         m_triggerImmediate = true;
 
+        SandisolarTelemetry t = m_modbus.getTelemetry();
+        String reg139Note = "";
+        if (m_savedChargeStopSoc >= 10 && m_savedChargeStopSoc < 100) {
+            reg139Note = "⚙️ Ліміт інвертора (Reg 139): тимчасово <b>" + String(m_savedChargeStopSoc) + "% → 100%</b> (відновиться автоматично)\n";
+        } else if (t.online && t.battery_charge_stop_soc >= 10 && t.battery_charge_stop_soc < 100) {
+            reg139Note = "⚙️ Ліміт інвертора (Reg 139): піднімається <b>" + String(t.battery_charge_stop_soc) + "% → 100%</b> (відновиться після завершення)\n";
+        }
+
         String label = (source == "weekly")
             ? "⚖️ ЩОТИЖНЕВЕ БАЛАНСУВАННЯ: Старт повного заряду до 100% (витримка " + String(m_config.bal_hold_min) + " хв)"
             : "⚡ ПРИМУСОВИЙ ЗАРЯД ДО 100%: Активовано вручну (витримка " + String(m_config.bal_hold_min) + " хв, таймаут 24 год)";
         addEventLog(source == "weekly" ? "weekly_bal_start" : "force_100_start", label);
         enqueueTelegram("🔋 <b>" + String(source == "weekly" ? "ЩОТИЖНЕВЕ БАЛАНСУВАННЯ АКБ" : "ПРИМУСОВИЙ ЗАРЯД ДО 100%") + "</b>\n\n"
-                        "🎯 Ціль: <b>100% SOC</b> + витримка <b>" + String(m_config.bal_hold_min) + " хв</b>\n"
+                        "🎯 Ціль: <b>100% SOC</b> + витримка <b>" + String(m_config.bal_hold_min) + " хв</b>\n" +
+                        reg139Note +
                         "🔌 SoftOFF тимчасово заблоковано до завершення балансування.\n"
                         "🕒 Час: " + DebugLogger::getFormattedTime());
     }
@@ -118,8 +127,12 @@ public:
         m_forceFullSource  = "";
         m_balHoldStartMs   = 0;
         m_triggerImmediate = true;
+        String reg139Note = (m_savedChargeStopSoc >= 10 && m_savedChargeStopSoc < 100)
+            ? ("⚙️ Ліміт інвертора (Reg 139) повертається до <b>" + String(m_savedChargeStopSoc) + "%</b>.\n")
+            : "";
         addEventLog("force_100_cancel", "✖️ ПРИМУСОВИЙ ЗАРЯД ДО 100%: Скасовано, повернення до штатної автоматики");
-        enqueueTelegram("✖️ <b>ЗАРЯД ДО 100% / БАЛАНСУВАННЯ СКАСОВАНО</b>\n\n"
+        enqueueTelegram("✖️ <b>ЗАРЯД ДО 100% / БАЛАНСУВАННЯ СКАСОВАНО</b>\n\n" +
+                        reg139Note +
                         "Повернення до штатних порогів автоматики (SoftOFF ≥ " + String(m_config.soc_off_threshold) + "%).\n"
                         "🕒 Час: " + DebugLogger::getFormattedTime());
     }
@@ -243,6 +256,10 @@ public:
             m_prevRunningState  = running;
             m_outageAlertSent   = !isGridOn;
             m_restoredAlertSent = isGridOn;
+            loadSavedReg139FromNvsOnce();
+            if (!m_forceFullCharge) {
+                restoreChargeStopSocIfNeeded("boot_recovery");
+            }
             addEventLog("init", "Ініціалізація: " + sampleText + " (1/2) | Мережа: " + String(v, 1) +
                                 " В | АКБ: " + String(soc) + "% | Інвертор: " + (running ? "ON" : "OFF"));
             return;
@@ -528,7 +545,83 @@ public:
     }
 
 private:
+    void loadSavedReg139FromNvsOnce() {
+        if (m_reg139NvsLoaded) return;
+        m_reg139NvsLoaded = true;
+        Preferences prefs;
+        if (prefs.begin("sandisolar_s3", true)) {
+            int val = prefs.getInt("bal_r139", 0);
+            prefs.end();
+            if (val >= 10 && val < 100) {
+                m_savedChargeStopSoc = val;
+                DebugLogger::info("AUTO", "Завантажено збережений Reg 139 з NVS: " + String(val) + "%");
+            }
+        }
+    }
+
+    void saveReg139ToNvs(int val) {
+        Preferences prefs;
+        if (prefs.begin("sandisolar_s3", false)) {
+            prefs.putInt("bal_r139", val);
+            prefs.end();
+        }
+    }
+
+    void clearReg139InNvs() {
+        Preferences prefs;
+        if (prefs.begin("sandisolar_s3", false)) {
+            prefs.remove("bal_r139");
+            prefs.end();
+        }
+    }
+
+    void ensureChargeStopSoc100(const SandisolarTelemetry& t) {
+        uint16_t rawReg = 0;
+        int curVal = t.battery_charge_stop_soc;
+        if (m_modbus.readRegisters(0x03, 139, 1, &rawReg)) {
+            curVal = (int)rawReg;
+        }
+        if (curVal >= 100 || curVal < 10) return;
+
+        if (m_savedChargeStopSoc == 0) {
+            m_savedChargeStopSoc = curVal;
+            saveReg139ToNvs(curVal);
+        }
+        if (m_modbus.writeSingleRegister(139, 100)) {
+            addEventLog("reg139_raised", "⬆️ Reg 139 (SOC стоп-заряду) тимчасово піднято: " +
+                        String(m_savedChargeStopSoc) + "% → 100%");
+        } else {
+            addEventLog("reg139_raise_retry", "⚠️ Не вдалося записати Reg 139 = 100% (повтор на наступному циклі)");
+        }
+    }
+
+    int restoreChargeStopSocIfNeeded(const String& reason) {
+        if (m_savedChargeStopSoc < 10 || m_savedChargeStopSoc >= 100) return 0;
+        int targetVal = m_savedChargeStopSoc;
+
+        uint16_t rawReg = 0;
+        if (m_modbus.readRegisters(0x03, 139, 1, &rawReg) && (int)rawReg == targetVal) {
+            m_savedChargeStopSoc = 0;
+            clearReg139InNvs();
+            addEventLog("reg139_restored", "✅ Reg 139 (SOC стоп-заряду) вже на збереженому значенні " + String(targetVal) + "%");
+            return targetVal;
+        }
+
+        if (m_modbus.writeSingleRegister(139, (uint16_t)targetVal)) {
+            m_savedChargeStopSoc = 0;
+            clearReg139InNvs();
+            addEventLog("reg139_restored", "⬇️ Reg 139 (SOC стоп-заряду) відновлено: 100% → " +
+                        String(targetVal) + "% (" + reason + ")");
+            return targetVal;
+        } else {
+            addEventLog("reg139_restore_retry", "⚠️ Не вдалося відновити Reg 139 → " +
+                        String(targetVal) + "% (повтор на наступному циклі)");
+            return 0;
+        }
+    }
+
     bool evaluateBalancingAndNightCharge(const SandisolarTelemetry& t, int soc, const String& nowStr) {
+        loadSavedReg139FromNvsOnce();
         time_t nowEpoch = time(nullptr);
         bool hasNtp = (nowEpoch > 1700000000);
         struct tm tmNow;
@@ -543,8 +636,10 @@ private:
                 m_forceFullCharge = false;
                 m_forceFullSource = "";
                 m_balHoldStartMs  = 0;
+                int restoredSoc = restoreChargeStopSocIfNeeded("24h_timeout");
+                String reg139Line = (restoredSoc > 0) ? ("⚙️ Ліміт інвертора (Reg 139) відновлено: <b>" + String(restoredSoc) + "%</b>\n") : "";
                 addEventLog("force_100_timeout", "⏱️ Таймаут 24 год: примусовий заряд до 100% завершено автоматично");
-                enqueueTelegram("⏱️ <b>ТАЙМАУТ ЗАРЯДУ ДО 100% (24 ГОД)</b>\nПовернення до штатної автоматики.\n🕒 Час: " + nowStr);
+                enqueueTelegram("⏱️ <b>ТАЙМАУТ ЗАРЯДУ ДО 100% (24 ГОД)</b>\n" + reg139Line + "Повернення до штатної автоматики.\n🕒 Час: " + nowStr);
             } else if (soc >= 100) {
                 if (m_balHoldStartMs == 0) {
                     m_balHoldStartMs = millis();
@@ -557,16 +652,21 @@ private:
                     m_forceFullCharge = false;
                     m_forceFullSource = "";
                     m_balHoldStartMs  = 0;
+                    int restoredSoc = restoreChargeStopSocIfNeeded("completed");
+                    String reg139Line = (restoredSoc > 0) ? ("⚙️ Ліміт інвертора (Reg 139) відновлено: <b>" + String(restoredSoc) + "%</b>\n") : "";
                     addEventLog("force_100_done", "✅ " + srcLabel + " завершено (100%, витримка " + String(heldMin) + " хв)");
                     enqueueTelegram("✅ <b>" + srcLabel + " ЗАВЕРШЕНО!</b>\n\n"
                                     "🔋 Батарея: <b>100%</b> (" + String(t.battery_voltage, 2) + " В, " + String(t.battery_current, 1) + " А)\n"
-                                    "⏱️ Витримка балансування: <b>" + String(heldMin) + " хв</b>\n"
+                                    "⏱️ Витримка балансування: <b>" + String(heldMin) + " хв</b>\n" +
+                                    reg139Line +
                                     "🔌 Повернення до штатного режиму SoftOFF.\n"
                                     "🕒 Час: " + nowStr);
                 } else {
+                    ensureChargeStopSoc100(t);
                     m_balStatusText = "⚖️ Балансування 100% (" + String(heldMin) + "/" + String(m_config.bal_hold_min) + " хв)";
                 }
             } else {
+                ensureChargeStopSoc100(t);
                 if (soc < 98) m_balHoldStartMs = 0;
                 m_balStatusText = (m_forceFullSource == "weekly")
                     ? ("⚖️ Щотижневе балансування → 100% (зараз " + String(soc) + "%)")
@@ -588,6 +688,7 @@ private:
                         m_lastBalYday != tmNow.tm_yday) {
                         m_lastBalYday = tmNow.tm_yday;
                         startForceFullCharge("weekly");
+                        ensureChargeStopSoc100(t);
                         m_balStatusText = "⚖️ Щотижневе балансування → 100%";
                     } else {
                         m_balStatusText = "За розкладом: " + String(schedBuf) + " (+" + String(m_config.bal_hold_min) + "хв)";
@@ -596,6 +697,11 @@ private:
             } else {
                 m_balStatusText = "Вимкнено";
             }
+        }
+
+        // If balancing is NOT active, restore any saved Reg 139 override (handles cancel / reboot / retry)
+        if (!m_forceFullCharge) {
+            restoreChargeStopSocIfNeeded("inactive");
         }
 
         // --- B. Night Tariff Charge with Smart Start ---
@@ -733,6 +839,8 @@ private:
     int      m_lastBalYday         = -1;
     bool     m_triggerImmediate    = false;
     String   m_balStatusText       = "Вимкнено";
+    int      m_savedChargeStopSoc  = 0;      // Saved Reg 139 value (10..99) to restore after 100% balancing
+    bool     m_reg139NvsLoaded     = false;
 
     // Night Tariff Charge state
     String   m_ncState             = "OFF";
