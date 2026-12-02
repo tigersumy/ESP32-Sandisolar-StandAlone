@@ -708,6 +708,8 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
               <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Година запуску:</label><input type="number" id="cfg-bal-hr" min="0" max="23"></div>
               <div style="width:50%;"><label style="font-size:0.74rem; color:var(--muted);">Витримка на 100% (хв):</label><input type="number" id="cfg-bal-hld" min="0" max="180"></div>
             </div>
+            <label style="font-size:0.74rem; color:var(--muted); margin-top:4px; display:block;">🩺 Захист від дрейфу SOC BMS (В, 0=вимк; для 16S LiFePO4 = 50.0):</label>
+            <input type="number" id="cfg-bal-dv" min="0" max="54" step="0.5">
             <hr style="border:0; border-top:1px solid rgba(148,163,184,0.2); margin:8px 0;">
             <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px;">
               <input type="checkbox" id="cfg-nc-en" style="width:auto;"> Нічний заряд від мережі (двозонний тариф)
@@ -996,6 +998,7 @@ async function updateStatus() {
       document.getElementById('cfg-bal-dow').value = d.cfg.bal_dow;
       document.getElementById('cfg-bal-hr').value = d.cfg.bal_hr;
       document.getElementById('cfg-bal-hld').value = d.cfg.bal_hld;
+      document.getElementById('cfg-bal-dv').value = (d.cfg.bal_dv !== undefined) ? d.cfg.bal_dv : 50.0;
       document.getElementById('cfg-nc-en').checked = d.cfg.nc_en;
       document.getElementById('cfg-nc-st').value = d.cfg.nc_st;
       document.getElementById('cfg-nc-end').value = d.cfg.nc_end;
@@ -1092,6 +1095,7 @@ async function saveSettings(ev) {
     bal_dow: parseInt(document.getElementById('cfg-bal-dow').value),
     bal_hr: parseInt(document.getElementById('cfg-bal-hr').value),
     bal_hld: parseInt(document.getElementById('cfg-bal-hld').value),
+    bal_dv: parseFloat(document.getElementById('cfg-bal-dv').value),
     nc_en: document.getElementById('cfg-nc-en').checked,
     nc_st: parseInt(document.getElementById('cfg-nc-st').value),
     nc_end: parseInt(document.getElementById('cfg-nc-end').value),
@@ -1448,6 +1452,7 @@ private:
         cfg["bal_dow"]   = m_config.bal_day_of_week;
         cfg["bal_hr"]    = m_config.bal_hour;
         cfg["bal_hld"]   = m_config.bal_hold_min;
+        cfg["bal_dv"]    = m_config.bal_drift_v;
         cfg["nc_en"]     = m_config.nc_enabled;
         cfg["nc_st"]     = m_config.nc_start_hour;
         cfg["nc_end"]    = m_config.nc_end_hour;
@@ -1640,6 +1645,9 @@ private:
         m_config.bal_day_of_week     = (uint8_t)constrain((int)(doc["bal_dow"] | m_config.bal_day_of_week), 0, 6);
         m_config.bal_hour            = (uint8_t)constrain((int)(doc["bal_hr"]  | m_config.bal_hour), 0, 23);
         m_config.bal_hold_min        = (uint16_t)constrain((int)(doc["bal_hld"] | m_config.bal_hold_min), 0, 180);
+        float newDv = doc["bal_dv"] | m_config.bal_drift_v;
+        if (newDv <= 0.0f) m_config.bal_drift_v = 0.0f;
+        else m_config.bal_drift_v = constrain(newDv, 35.0f, 54.0f);
 
         m_config.nc_enabled          = doc["nc_en"]   | false;
         m_config.nc_start_hour       = (uint8_t)constrain((int)(doc["nc_st"]   | m_config.nc_start_hour), 0, 23);

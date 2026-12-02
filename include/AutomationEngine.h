@@ -115,11 +115,14 @@ public:
             : "Примусовий заряд до 100%";
         String title = (reason == "outage_during")
             ? "БАЛАНСУВАННЯ ПРИЗУПИНЕНО (ЗНИКЛО СВІТЛО)"
-            : "БАЛАНСУВАННЯ ВІДКЛАДЕНО (НЕМАЄ СВІТЛА)";
+            : (source == "drift_calib" ? "КАЛІБРУВАННЯ BMS ВІДКЛАДЕНО (НЕМАЄ СВІТЛА)"
+                                       : "БАЛАНСУВАННЯ ВІДКЛАДЕНО (НЕМАЄ СВІТЛА)");
         String desc = (reason == "outage_during")
             ? (srcLabel + " перервано через відсутність мережі та перенесено.")
-            : (srcLabel + " поставлено в чергу — зараз відсутня міська мережа.");
-        String evType = (reason == "outage_during") ? "bal_paused_outage" : "bal_deferred_no_grid";
+            : (source == "drift_calib" ? "Виявлено розкалібрування SOC BMS (низька напруга АКБ при високому SOC) — калібрувальний заряд поставлено в чергу."
+                                       : (srcLabel + " поставлено в чергу — зараз відсутня міська мережа."));
+        String evType = (reason == "outage_during") ? "bal_paused_outage"
+                      : (source == "drift_calib" ? "bal_deferred_drift" : "bal_deferred_no_grid");
 
         addEventLog(evType, "⏳ " + title);
         enqueueTelegram("⏳ <b>" + title + "</b>\n\n" +
@@ -157,6 +160,9 @@ public:
         if (resumed) {
             title  = "ВІДНОВЛЕННЯ БАЛАНСУВАННЯ АКБ (СВІТЛО З'ЯВИЛОСЬ)";
             evType = "bal_resumed";
+        } else if (source == "drift_calib") {
+            title  = "КАЛІБРУВАЛЬНИЙ ЗАРЯД 100% (ДРЕЙФ SOC BMS)";
+            evType = "drift_calib_start";
         } else if (source != "manual") {
             title  = "ПЛАНОВЕ БАЛАНСУВАННЯ АКБ (РАЗ НА " + String(m_config.bal_interval_days) + " ДН)";
             evType = "scheduled_bal_start";
@@ -554,28 +560,34 @@ public:
                     addEventLog("trigger_inverter_off_blocked_night",
                                 "BLOCK: 🌙 Нічний заряд триває (АКБ " + String(soc) + "% < цілі " + String(m_config.nc_target_soc) + "%)");
                 } else if (soc >= m_config.soc_off_threshold) {
-                    // SOC >= 95% -> Turn OFF (SoftOFF)
-                    addEventLog("trigger_inverter_off",
-                                "ACTION: 2× СВІТЛО Є + АКБ " + String(soc) + "% ≥ " + String(m_config.soc_off_threshold) + "% → Вимкнення (SoftOFF)...");
-                    if (m_modbus.setPowerSwitch(false)) {
-                        m_prevRunningState  = false;
-                        m_restoredAlertSent = true;
-                        addEventLog("trigger_inverter_off_ok", "SUCCESS: Інвертор переведено в SoftOFF (чистий байпас мережі)");
-                        String msg = "🔌 <b>ІНВЕРТОР ВИМКНЕНО (SoftOFF)</b>\n\n"
-                                     "Причина: 2× «СВІТЛО Є» + Running + SOC≥" + String(m_config.soc_off_threshold) + "%\n"
-                                     "Датчик: Power (RS-485)\n"
-                                     "Статус: СВІТЛО Є (" + String(v, 1) + "V)\n"
-                                     "Інвертор був: running\n"
-                                     "Батарея: " + String(soc) + "%\n"
-                                     "Час: " + nowStr;
-                        enqueueTelegram(msg);
+                    if (m_config.bal_drift_v > 35.0f && t.battery_voltage > 35.0f && t.battery_voltage < m_config.bal_drift_v) {
+                        addEventLog("trigger_inverter_off_blocked_drift",
+                                    "🩺 SoftOFF заблоковано (захист від дрейфу SOC): V=" + String(t.battery_voltage, 2) +
+                                    "В < " + String(m_config.bal_drift_v, 1) + "В при SOC=" + String(soc) + "%");
                     } else {
-                        String err = m_modbus.getTelemetry().last_error;
-                        addEventLog("trigger_inverter_off_failed", "❌ Помилка команди SoftOFF: " + err);
-                        enqueueTelegram("❌ <b>ПОМИЛКА ВИМКНЕННЯ ІНВЕРТОРА</b>\n\n"
-                                        "Причина: 2× «СВІТЛО Є» + Running\n"
-                                        "Помилка: " + err + "\n"
-                                        "Час: " + nowStr);
+                        // SOC >= 95% -> Turn OFF (SoftOFF)
+                        addEventLog("trigger_inverter_off",
+                                    "ACTION: 2× СВІТЛО Є + АКБ " + String(soc) + "% ≥ " + String(m_config.soc_off_threshold) + "% → Вимкнення (SoftOFF)...");
+                        if (m_modbus.setPowerSwitch(false)) {
+                            m_prevRunningState  = false;
+                            m_restoredAlertSent = true;
+                            addEventLog("trigger_inverter_off_ok", "SUCCESS: Інвертор переведено в SoftOFF (чистий байпас мережі)");
+                            String msg = "🔌 <b>ІНВЕРТОР ВИМКНЕНО (SoftOFF)</b>\n\n"
+                                         "Причина: 2× «СВІТЛО Є» + Running + SOC≥" + String(m_config.soc_off_threshold) + "%\n"
+                                         "Датчик: Power (RS-485)\n"
+                                         "Статус: СВІТЛО Є (" + String(v, 1) + "V)\n"
+                                         "Інвертор був: running\n"
+                                         "Батарея: " + String(soc) + "%\n"
+                                         "Час: " + nowStr;
+                            enqueueTelegram(msg);
+                        } else {
+                            String err = m_modbus.getTelemetry().last_error;
+                            addEventLog("trigger_inverter_off_failed", "❌ Помилка команди SoftOFF: " + err);
+                            enqueueTelegram("❌ <b>ПОМИЛКА ВИМКНЕННЯ ІНВЕРТОРА</b>\n\n"
+                                            "Причина: 2× «СВІТЛО Є» + Running\n"
+                                            "Помилка: " + err + "\n"
+                                            "Час: " + nowStr);
+                        }
                     }
                 } else {
                     // SOC < 95% -> Block SoftOFF while charging
@@ -782,6 +794,37 @@ private:
             }
         }
 
+        // Check BMS SOC Drift Guard (Voltage Anti-Drift Protection for JK-PB / Coulomb-counter BMS)
+        if (m_config.bal_drift_v > 35.0f && t.battery_voltage > 35.0f) {
+            if (t.battery_voltage < m_config.bal_drift_v && soc >= 45) {
+                m_driftCount++;
+                if (m_driftCount >= 2 && !m_forceFullCharge && !m_balPending && !m_driftAlertSent) {
+                    m_driftAlertSent = true;
+                    addEventLog("bms_soc_drift_detected",
+                                "⚠️ РОЗКАЛІБРУВАННЯ SOC BMS: V=" + String(t.battery_voltage, 2) + "В (< " +
+                                String(m_config.bal_drift_v, 1) + "В) при SOC=" + String(soc) + "% → калібрування 100%");
+                    enqueueTelegram("⚠️ <b>ПІДОЗРА НА РОЗКАЛІБРУВАННЯ SOC BMS!</b>\n\n"
+                                    "🔋 BMS показує: <b>" + String(soc) + "%</b>, але реальна напруга АКБ вже <b>" +
+                                    String(t.battery_voltage, 2) + " В</b> (&lt; " + String(m_config.bal_drift_v, 1) + " В)\n"
+                                    "🩺 <i>Ймовірний дрейф кулонометра BMS (типово для JK BMS без повних циклів до 100%).</i>\n"
+                                    "⚡ Автоматично ініційовано позачерговий калібрувальний заряд до <b>100% + " +
+                                    String(m_config.bal_hold_min) + " хв</b>.\n"
+                                    "🕒 Час: " + nowStr);
+                    if (isGridOn) {
+                        startForceFullCharge("drift_calib");
+                        ensureChargeStopSoc100(t);
+                    } else {
+                        deferBalancingUntilGrid("drift_calib", "no_grid");
+                    }
+                }
+            } else {
+                m_driftCount = 0;
+                if (t.battery_voltage >= m_config.bal_drift_v + 1.5f && !m_forceFullCharge && !m_balPending) {
+                    m_driftAlertSent = false;
+                }
+            }
+        }
+
         // Check periodic schedule trigger (default: every 14 days / 2 weeks)
         if (!m_forceFullCharge && !m_balPending) {
             if (m_config.bal_enabled) {
@@ -969,6 +1012,8 @@ private:
     String   m_balStatusText       = "Вимкнено";
     int      m_savedChargeStopSoc  = 0;      // Saved Reg 139 value (10..99) to restore after 100% balancing
     bool     m_reg139NvsLoaded     = false;
+    int      m_driftCount          = 0;      // Consecutive low-voltage + high-SOC samples
+    bool     m_driftAlertSent      = false;  // Latch until voltage recovers above bal_drift_v + 1.5V
 
     // Night Tariff Charge state
     String   m_ncState             = "OFF";

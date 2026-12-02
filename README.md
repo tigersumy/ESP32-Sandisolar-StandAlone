@@ -27,6 +27,7 @@ A fully autonomous, server-free controller and remote diagnostic gateway for the
     * On schedule (default: every `14 days`, Sunday `02:00`) or manually, charges battery to `100% SOC` + `30 min` hold (or until tail current `< 1.5 A` after 10 min).
     * **Automatic temporary `Reg 139` (`Battery Charge Stop SOC`) override:** if the inverter has a daily limit `< 100%` (e.g. `96%`), the controller saves it to NVS, temporarily raises `Reg 139 → 100%`, and restores it upon completion, cancellation, or reboot.
     * **Grid-outage deferral & resume:** if grid power is absent at trigger time or drops mid-cycle, balancing is persisted in NVS (`bal_pending`) and automatically resumes once stable grid power (`2× Grid ON`) returns.
+    * **🩺 BMS Coulomb-Counter Anti-Drift Guard:** specifically protects `JK-PB` and similar BMS packs — if real battery voltage drops below `50.0 V` (2 consecutive cycles) while BMS still reports `SOC ≥ 45%`, `SoftOFF` is blocked, a Telegram warning is sent, and an out-of-schedule `100% + 30 min` calibration charge is triggered (or queued until grid power returns).
   * **🌙 Night Tariff Charge with Smart Start (Dual-Zone Meter):** calculates charge duration from effective current and battery capacity and delays start inside the night window to finish right before morning.
   * **🪫 Low Battery Step Alerts:** one-shot Telegram alerts at `≤ 50%`, `40%`, `30%`, `20%`, `10%` (resets above `53%`).
   * **🛡️ Freeze State:** automatically freezes switching decisions if RS-485 communication is lost.

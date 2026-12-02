@@ -330,6 +330,7 @@ private:
                "  • Вимкнення (SoftOFF) при поверненні світла: <b>SOC ≥ " + String(m_config.soc_off_threshold) + "%</b>\n"
                "  • Примусовий заряд при наявності світла: <b>SOC &lt; " + String(m_config.soc_on_threshold) + "%</b>\n"
                "  • Зимовий захист АКБ від холоду: <b>&lt; " + String(m_config.cold_temp_threshold, 1) + " °C</b> (" + coldState + ")\n"
+               "  • 🩺 Захист від дрейфу SOC (JK BMS): <b>" + (m_config.bal_drift_v > 35.0f ? ("&lt; " + String(m_config.bal_drift_v, 1) + " В при SOC ≥ 45% → 100%") : String("Вимкнено")) + "</b>\n"
                "  • Поріг розпізнавання аварії мережі: <b>&lt; " + String(m_config.grid_v_threshold, 1) + " В</b> (2 цикли по " + String(m_config.eval_interval_s) + " с)\n"
                "  • ⚖️ <b>Балансування АКБ:</b> " + m_engine.getBalanceStatusText() + "\n"
                "  • 🌙 <b>Нічний заряд:</b> " + m_engine.getNightChargeStatusText() + "\n\n"

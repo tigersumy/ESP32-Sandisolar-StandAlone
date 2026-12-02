@@ -52,6 +52,7 @@ struct AppConfig {
     uint8_t  bal_day_of_week         = 0;      // 0=Sun, 1=Mon, ..., 6=Sat (tm_wday)
     uint8_t  bal_hour                = 2;      // 0..23 local hour to start balancing
     uint16_t bal_hold_min            = 30;     // Minutes to hold at 100% SOC before SoftOFF (0..180)
+    float    bal_drift_v             = 50.0f;  // Voltage Anti-Drift Guard (V, 0=off): if V<50V & SOC>=45% (2x) -> 100% calibration
 
     // Night Tariff Charge with Smart Start (Dual-Zone Meter)
     bool     nc_enabled              = false;  // Enable night tariff grid charge
@@ -138,6 +139,8 @@ public:
         if (cfg.bal_hour > 23) cfg.bal_hour = 2;
         cfg.bal_hold_min            = prefs.getUShort("bal_hld", 30);
         if (cfg.bal_hold_min > 180) cfg.bal_hold_min = 180;
+        cfg.bal_drift_v             = prefs.getFloat("bal_dv", 50.0f);
+        if (cfg.bal_drift_v > 0.0f && (cfg.bal_drift_v < 35.0f || cfg.bal_drift_v > 54.0f)) cfg.bal_drift_v = 50.0f;
 
         cfg.nc_enabled              = prefs.getBool("nc_en", false);
         cfg.nc_start_hour           = prefs.getUChar("nc_st", 23);
@@ -200,6 +203,7 @@ public:
         prefs.putUChar("bal_dow", cfg.bal_day_of_week);
         prefs.putUChar("bal_hr", cfg.bal_hour);
         prefs.putUShort("bal_hld", cfg.bal_hold_min);
+        prefs.putFloat("bal_dv", cfg.bal_drift_v);
 
         prefs.putBool("nc_en", cfg.nc_enabled);
         prefs.putUChar("nc_st", cfg.nc_start_hour);
