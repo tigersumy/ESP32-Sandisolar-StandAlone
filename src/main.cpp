@@ -180,7 +180,7 @@ void setup() {
         nvs_flash_init();
     }
 
-    DebugLogger::init(200);
+    DebugLogger::init(100);
     pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
 
     Serial.println("\n=======================================================");

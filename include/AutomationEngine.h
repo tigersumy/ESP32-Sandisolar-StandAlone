@@ -30,7 +30,19 @@ public:
     void enqueueTelegram(const String& htmlMsg) {
         if (!m_config.tg_enabled || m_config.tg_bot_token.length() == 0) return;
         if (xSemaphoreTake(m_queueMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
-            if (m_tgOutbox.size() >= 25) {
+            // Deduplicate consecutive identical alert headers (first line) to prevent burst spam
+            int nl = htmlMsg.indexOf('\n');
+            String hdr = (nl > 0) ? htmlMsg.substring(0, nl) : htmlMsg;
+            if (!m_tgOutbox.empty()) {
+                int lastNl = m_tgOutbox.back().indexOf('\n');
+                String lastHdr = (lastNl > 0) ? m_tgOutbox.back().substring(0, lastNl) : m_tgOutbox.back();
+                if (hdr == lastHdr) {
+                    m_tgOutbox.back() = htmlMsg; // Keep latest timestamp/details instead of piling duplicates
+                    xSemaphoreGive(m_queueMutex);
+                    return;
+                }
+            }
+            if (m_tgOutbox.size() >= 12) {
                 m_tgOutbox.erase(m_tgOutbox.begin());
             }
             m_tgOutbox.push_back(htmlMsg);
@@ -51,17 +63,41 @@ public:
         return found;
     }
 
+    void notifyManualPowerSwitch(bool turnedOn) {
+        m_prevRunningState = turnedOn;
+        m_lastCmdErrTgMs   = 0;
+    }
+
     void addEventLog(const String& eventType, const String& msg) {
-        DebugLogger::info("AUTO", "[" + eventType + "] " + msg);
+        bool isNoisyStatus = (eventType == "trigger_inverter_off_skipped" ||
+                              eventType == "trigger_inverter_on_skipped" ||
+                              eventType == "trigger_inverter_off_blocked" ||
+                              eventType == "trigger_inverter_off_blocked_bal" ||
+                              eventType == "trigger_inverter_off_blocked_night");
         String wTime = DebugLogger::getFormattedTime();
+        uint32_t nowMs = millis();
+
         if (xSemaphoreTake(m_logMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+            // Avoid flooding DebugLogger & event history when eval_interval_s is short (e.g. 5s)
+            if (isNoisyStatus && !m_eventLogs.empty() &&
+                m_eventLogs.front().event_type == eventType &&
+                (nowMs - m_eventLogs.front().timestamp_ms) < 120000UL) {
+                m_eventLogs.front().wall_time = wTime;
+                m_eventLogs.front().message   = msg;
+                m_lastActionText = msg;
+                m_lastEventType  = eventType;
+                m_lastEventTime  = wTime;
+                xSemaphoreGive(m_logMutex);
+                return;
+            }
+
             AutoEventLog item;
-            item.timestamp_ms = millis();
+            item.timestamp_ms = nowMs;
             item.wall_time    = wTime;
             item.event_type   = eventType;
             item.message      = msg;
             m_eventLogs.insert(m_eventLogs.begin(), item);
-            if (m_eventLogs.size() > 50) {
+            if (m_eventLogs.size() > 40) {
                 m_eventLogs.pop_back();
             }
             m_lastActionText = msg;
@@ -69,6 +105,7 @@ public:
             m_lastEventTime  = wTime;
             xSemaphoreGive(m_logMutex);
         }
+        DebugLogger::info("AUTO", "[" + eventType + "] " + msg);
     }
 
     std::vector<AutoEventLog> getEventLogs() const {
@@ -400,8 +437,11 @@ public:
         }
 
         // 7. Debounce Counter (2x consecutive samples)
+        // Fast 8s debounce on grid OUTAGE so the house gets backup power quickly;
+        // 45s debounce on grid RETURN to protect against brief grid flicker.
+        uint32_t minDebounceMs = isGridOn ? 45000UL : 8000UL;
         if (isGridOn == m_lastSampleGridOn) {
-            if (m_consecutiveCount >= 2 || (millis() - m_lastDebounceMs) >= 45000UL || m_lastDebounceMs == 0) {
+            if (m_consecutiveCount >= 2 || (millis() - m_lastDebounceMs) >= minDebounceMs || m_lastDebounceMs == 0) {
                 m_consecutiveCount++;
                 m_lastDebounceMs = millis();
             }
@@ -454,6 +494,7 @@ public:
                 if (m_modbus.setPowerSwitch(true)) {
                     m_prevRunningState = true;
                     m_outageAlertSent  = true;
+                    m_lastCmdErrTgMs   = 0;
                     addEventLog("trigger_inverter_on_ok", "SUCCESS: Інвертор увімкнено (SoftON), живлення будинку від АКБ");
                     String msg = "⚡ <b>ІНВЕРТОР УВІМКНЕНО</b>\n\n"
                                  "Причина: 2× «СВІТЛА НЕМАЄ» (зникнення живлення)\n"
@@ -466,10 +507,13 @@ public:
                 } else {
                     String err = m_modbus.getTelemetry().last_error;
                     addEventLog("trigger_inverter_on_failed", "❌ Помилка SoftON при аварії мережі: " + err);
-                    enqueueTelegram("❌ <b>ПОМИЛКА УВІМКНЕННЯ ІНВЕРТОРА</b>\n\n"
-                                    "Причина: 2× «СВІТЛА НЕМАЄ» (зникнення живлення)\n"
-                                    "Помилка: " + err + "\n"
-                                    "Час: " + nowStr);
+                    if (m_lastCmdErrTgMs == 0 || (millis() - m_lastCmdErrTgMs) >= 300000UL) {
+                        m_lastCmdErrTgMs = millis();
+                        enqueueTelegram("❌ <b>ПОМИЛКА УВІМКНЕННЯ ІНВЕРТОРА</b>\n\n"
+                                        "Причина: 2× «СВІТЛА НЕМАЄ» (зникнення живлення)\n"
+                                        "Помилка: " + err + "\n"
+                                        "Час: " + nowStr);
+                    }
                 }
             }
         } else if (isGridOn && m_consecutiveCount >= 2) {
@@ -511,6 +555,7 @@ public:
                         if (m_modbus.setPowerSwitch(true)) {
                             m_prevRunningState  = true;
                             m_restoredAlertSent = true;
+                            m_lastCmdErrTgMs    = 0;
                             addEventLog("trigger_inverter_on_grid_charge_ok", "SUCCESS: Інвертор увімкнено для зарядки (" + reasonShort + ")");
                             String msg = "🔋 <b>ІНВЕРТОР УВІМКНЕНО (ЗАРЯДКА ВІД МЕРЕЖІ)</b>\n\n"
                                          "Причина: " + reasonShort + "\n"
@@ -524,10 +569,13 @@ public:
                         } else {
                             String err = m_modbus.getTelemetry().last_error;
                             addEventLog("trigger_inverter_on_grid_charge_failed", "❌ Помилка SoftON для зарядки: " + err);
-                            enqueueTelegram("❌ <b>ПОМИЛКА УВІМКНЕННЯ ІНВЕРТОРА (ЗАРЯДКА)</b>\n\n"
-                                            "Причина: " + reasonShort + "\n"
-                                            "Помилка: " + err + "\n"
-                                            "Час: " + nowStr);
+                            if (m_lastCmdErrTgMs == 0 || (millis() - m_lastCmdErrTgMs) >= 300000UL) {
+                                m_lastCmdErrTgMs = millis();
+                                enqueueTelegram("❌ <b>ПОМИЛКА УВІМКНЕННЯ ІНВЕРТОРА (ЗАРЯДКА)</b>\n\n"
+                                                "Причина: " + reasonShort + "\n"
+                                                "Помилка: " + err + "\n"
+                                                "Час: " + nowStr);
+                            }
                         }
                     }
                 } else {
@@ -571,6 +619,7 @@ public:
                         if (m_modbus.setPowerSwitch(false)) {
                             m_prevRunningState  = false;
                             m_restoredAlertSent = true;
+                            m_lastCmdErrTgMs    = 0;
                             addEventLog("trigger_inverter_off_ok", "SUCCESS: Інвертор переведено в SoftOFF (чистий байпас мережі)");
                             String msg = "🔌 <b>ІНВЕРТОР ВИМКНЕНО (SoftOFF)</b>\n\n"
                                          "Причина: 2× «СВІТЛО Є» + Running + SOC≥" + String(m_config.soc_off_threshold) + "%\n"
@@ -583,10 +632,13 @@ public:
                         } else {
                             String err = m_modbus.getTelemetry().last_error;
                             addEventLog("trigger_inverter_off_failed", "❌ Помилка команди SoftOFF: " + err);
-                            enqueueTelegram("❌ <b>ПОМИЛКА ВИМКНЕННЯ ІНВЕРТОРА</b>\n\n"
-                                            "Причина: 2× «СВІТЛО Є» + Running\n"
-                                            "Помилка: " + err + "\n"
-                                            "Час: " + nowStr);
+                            if (m_lastCmdErrTgMs == 0 || (millis() - m_lastCmdErrTgMs) >= 300000UL) {
+                                m_lastCmdErrTgMs = millis();
+                                enqueueTelegram("❌ <b>ПОМИЛКА ВИМКНЕННЯ ІНВЕРТОРА</b>\n\n"
+                                                "Причина: 2× «СВІТЛО Є» + Running\n"
+                                                "Помилка: " + err + "\n"
+                                                "Час: " + nowStr);
+                            }
                         }
                     }
                 } else {
@@ -1000,6 +1052,7 @@ private:
 
     // Periodic Balancing & Force 100% state
     uint32_t m_lastDebounceMs      = 0;
+    uint32_t m_lastCmdErrTgMs      = 0;      // 5-min cooldown for SoftON/SoftOFF failure TG alerts
     bool     m_forceFullCharge     = false;
     String   m_forceFullSource     = "";
     uint32_t m_forceFullStartMs    = 0;

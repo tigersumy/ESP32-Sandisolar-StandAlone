@@ -1490,10 +1490,12 @@ private:
 
         if (action == "on") {
             ok = m_modbus.setPowerSwitch(true);
+            if (ok) m_engine.notifyManualPowerSwitch(true);
             msg = ok ? "⚡ Інвертор увімкнено (SoftON, reg 0 = 1)" : ("Помилка SoftON: " + m_modbus.getTelemetry().last_error);
             m_engine.addEventLog("web_cmd_on", msg);
         } else if (action == "off") {
             ok = m_modbus.setPowerSwitch(false);
+            if (ok) m_engine.notifyManualPowerSwitch(false);
             msg = ok ? "🛑 Інвертор вимкнено (SoftOFF, reg 0 = 0)" : ("Помилка SoftOFF: " + m_modbus.getTelemetry().last_error);
             m_engine.addEventLog("web_cmd_off", msg);
         } else if (action == "pause") {

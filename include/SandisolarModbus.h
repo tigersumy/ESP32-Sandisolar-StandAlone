@@ -79,7 +79,13 @@ public:
     // Read Input Registers (0x04) or Holding Registers (0x03)
     bool readRegisters(uint8_t funcCode, uint16_t startAddr, uint16_t count, uint16_t* outRegs, uint32_t timeoutMs = 500) {
         if (count == 0 || count > 64) return false;
-        if (xSemaphoreTake(m_busMutex, pdMS_TO_TICKS(1500)) != pdTRUE) return false;
+        if (xSemaphoreTake(m_busMutex, pdMS_TO_TICKS(2500)) != pdTRUE) {
+            setError("Шина RS-485 зайнята (mutex timeout @ reg " + String(startAddr) + ")");
+            return false;
+        }
+
+        // Enforce mandatory inter-frame silence on the RS-485 bus across all tasks
+        enforceInterFrameGap(80);
 
         // Flush stale RX bytes before transmitting
         while (m_serial.available()) m_serial.read();
@@ -132,6 +138,7 @@ public:
             vTaskDelay(pdMS_TO_TICKS(2));
         }
 done_rx_loop:
+        m_lastBusEndMs = millis();
         xSemaphoreGive(m_busMutex);
 
         if (idx > 0) {
@@ -203,8 +210,14 @@ done_rx_loop:
     }
 
     // Write Single Holding Register (Function 0x06)
-    bool writeSingleRegister(uint16_t regAddr, uint16_t value, uint32_t timeoutMs = 600) {
-        if (xSemaphoreTake(m_busMutex, pdMS_TO_TICKS(2000)) != pdTRUE) return false;
+    bool writeSingleRegister(uint16_t regAddr, uint16_t value, uint32_t timeoutMs = 1000) {
+        if (xSemaphoreTake(m_busMutex, pdMS_TO_TICKS(3000)) != pdTRUE) {
+            setError("Шина RS-485 зайнята (write mutex timeout @ reg " + String(regAddr) + ")");
+            return false;
+        }
+
+        // Enforce slightly longer quiet gap before a Modbus Write (0x06)
+        enforceInterFrameGap(110);
 
         while (m_serial.available()) m_serial.read();
 
@@ -249,6 +262,7 @@ done_rx_loop:
             vTaskDelay(pdMS_TO_TICKS(2));
         }
 done_tx_loop:
+        m_lastBusEndMs = millis();
         xSemaphoreGive(m_busMutex);
 
         if (idx > 0) {
@@ -296,26 +310,53 @@ done_tx_loop:
     }
 
     // High-level Inverter Power Switch Control (Holding Register 0, bit 0)
+    // Retries up to 4 times with read-back verification to survive Wi-Fi logger / RS-485 bus collisions
     bool setPowerSwitch(bool turnOn) {
-        uint16_t reg0 = 0;
-        if (!readRegisters(0x03, 0, 1, &reg0)) {
-            // Fallback to direct 0x0001 / 0x0000 write
-            reg0 = turnOn ? 1 : 0;
-        } else {
-            if (turnOn) reg0 |= 0x0001;
-            else reg0 &= (uint16_t)~0x0001;
-        }
-        vTaskDelay(pdMS_TO_TICKS(60));
-        bool ok = writeSingleRegister(0, reg0);
-        if (ok) {
-            if (xSemaphoreTake(m_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-                m_telemetry.reg0_raw = reg0;
-                m_telemetry.power_switch = turnOn;
-                xSemaphoreGive(m_dataMutex);
+        const int maxAttempts = 4;
+        for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
+            uint16_t reg0 = 0;
+            if (!readRegisters(0x03, 0, 1, &reg0, 700)) {
+                reg0 = turnOn ? 1 : 0;
+            } else {
+                if (turnOn) reg0 |= 0x0001;
+                else reg0 &= (uint16_t)~0x0001;
             }
-            DebugLogger::info("MODBUS", String("Команду ") + (turnOn ? "SoftON (reg 0 = 1)" : "SoftOFF (reg 0 = 0)") + " успішно виконано");
+
+            if (writeSingleRegister(0, reg0, 1000)) {
+                if (xSemaphoreTake(m_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                    m_telemetry.reg0_raw = reg0;
+                    m_telemetry.power_switch = turnOn;
+                    xSemaphoreGive(m_dataMutex);
+                }
+                String suffix = (attempt > 1) ? (" (спроба " + String(attempt) + "/" + String(maxAttempts) + ")") : "";
+                DebugLogger::info("MODBUS", String("Команду ") + (turnOn ? "SoftON (reg 0 = 1)" : "SoftOFF (reg 0 = 0)") + " успішно виконано" + suffix);
+                return true;
+            }
+
+            // Echo may have been lost due to bus collision even though inverter applied reg 0; verify via read-back
+            vTaskDelay(pdMS_TO_TICKS(220));
+            uint16_t verifyReg = 0;
+            if (readRegisters(0x03, 0, 1, &verifyReg, 700)) {
+                bool actualOn = ((verifyReg & 0x0001) != 0);
+                if (actualOn == turnOn) {
+                    if (xSemaphoreTake(m_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                        m_telemetry.reg0_raw = verifyReg;
+                        m_telemetry.power_switch = turnOn;
+                        xSemaphoreGive(m_dataMutex);
+                    }
+                    DebugLogger::info("MODBUS", String("Команду ") + (turnOn ? "SoftON" : "SoftOFF") +
+                                      " підтверджено перечитуванням reg 0 (спроба " + String(attempt) + "/" + String(maxAttempts) + ")");
+                    return true;
+                }
+            }
+
+            if (attempt < maxAttempts) {
+                DebugLogger::warn("MODBUS", String("Спроба ") + String(attempt) + "/" + String(maxAttempts) + " " +
+                                  (turnOn ? "SoftON" : "SoftOFF") + " не вдалась (" + getTelemetry().last_error + "), повтор...");
+                vTaskDelay(pdMS_TO_TICKS(250));
+            }
         }
-        return ok;
+        return false;
     }
 
     // Modify single bit in Holding Register 201 (Read-Modify-Write as in sandisolar.yml)
@@ -547,6 +588,16 @@ done_tx_loop:
     }
 
 private:
+    // Must be called while holding m_busMutex
+    void enforceInterFrameGap(uint32_t minGapMs) {
+        if (m_lastBusEndMs != 0) {
+            uint32_t elapsed = millis() - m_lastBusEndMs;
+            if (elapsed < minGapMs) {
+                vTaskDelay(pdMS_TO_TICKS(minGapMs - elapsed));
+            }
+        }
+    }
+
     void updateReg201Fields(uint16_t val) {
         m_telemetry.reg201_raw            = val;
         m_telemetry.eco_mode_enable       = (val & 0x0001) != 0;
@@ -576,5 +627,6 @@ private:
     uint32_t            m_baud = 9600;
     uint32_t            m_pollCycle = 0;
     uint32_t            m_noRxCycles = 0;
+    uint32_t            m_lastBusEndMs = 0;
     bool                m_forceFullHoldingPoll = true;
 };

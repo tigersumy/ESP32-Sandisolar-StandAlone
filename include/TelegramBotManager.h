@@ -14,7 +14,9 @@
 class TelegramBotManager {
 public:
     TelegramBotManager(SandisolarModbus& modbus, AutomationEngine& engine, AppConfig& config)
-        : m_modbus(modbus), m_engine(engine), m_config(config) {}
+        : m_modbus(modbus), m_engine(engine), m_config(config) {
+        m_tlsMutex = xSemaphoreCreateMutex();
+    }
 
     void begin() {
         xTaskCreatePinnedToCore(
@@ -76,9 +78,14 @@ private:
     bool sendMessage(const String& chatId, const String& htmlText, bool withKeyboard = true, String* outErr = nullptr) {
         if (m_config.tg_bot_token.length() == 0 || chatId.length() == 0) return false;
         if (WiFi.status() != WL_CONNECTED) return false;
-        if (ESP.getFreeHeap() < 55000) {
-            if (outErr) *outErr = "Low Heap (<55KB), skipped TLS";
+        if (m_tlsMutex && xSemaphoreTake(m_tlsMutex, pdMS_TO_TICKS(10000)) != pdTRUE) {
+            if (outErr) *outErr = "Telegram TLS busy";
+            return false;
+        }
+        if (ESP.getFreeHeap() < 45000) {
+            if (outErr) *outErr = "Low Heap (<45KB), skipped TLS";
             DebugLogger::warn("TELEGRAM", "Low Heap (" + String(ESP.getFreeHeap() / 1024) + " KB) — skipping sendMessage TLS");
+            if (m_tlsMutex) xSemaphoreGive(m_tlsMutex);
             return false;
         }
 
@@ -126,6 +133,8 @@ private:
             if (outErr) *outErr = "HTTPS begin failed";
             m_backoffUntilMs = millis() + 15000UL;
         }
+        client.stop();
+        if (m_tlsMutex) xSemaphoreGive(m_tlsMutex);
         return ok;
     }
 
@@ -402,11 +411,13 @@ private:
             sendMessage(chatId, buildAutoCard(), true);
         } else if (cmd == "/on" || cmd.indexOf("softon") >= 0) {
             bool ok = m_modbus.setPowerSwitch(true);
+            if (ok) m_engine.notifyManualPowerSwitch(true);
             m_engine.addEventLog("tg_cmd_on", String("Команда з Telegram (@") + userName + "): SoftON -> " + (ok ? "OK" : "ERROR"));
             sendMessage(chatId, ok ? "✅ <b>Команду SoftON (reg 0 = 1) успішно виконано!</b>\nІнвертор увімкнено."
                                    : ("❌ <b>Помилка виконання SoftON:</b> " + m_modbus.getTelemetry().last_error), true);
         } else if (cmd == "/off" || cmd.indexOf("softoff") >= 0) {
             bool ok = m_modbus.setPowerSwitch(false);
+            if (ok) m_engine.notifyManualPowerSwitch(false);
             m_engine.addEventLog("tg_cmd_off", String("Команда з Telegram (@") + userName + "): SoftOFF -> " + (ok ? "OK" : "ERROR"));
             sendMessage(chatId, ok ? "🛑 <b>Команду SoftOFF (reg 0 = 0) успішно виконано!</b>\nІнвертор переведено в режим очікування / байпас."
                                    : ("❌ <b>Помилка виконання SoftOFF:</b> " + m_modbus.getTelemetry().last_error), true);
@@ -583,23 +594,28 @@ private:
 
     void acknowledgeUpdates() {
         if (m_lastUpdateId <= 0 || m_config.tg_bot_token.length() == 0) return;
-        WiFiClientSecure client;
-        client.setInsecure();
-        client.setTimeout(5);
-        HTTPClient http;
-        http.setTimeout(5000);
-        String url = "https://api.telegram.org/bot" + m_config.tg_bot_token +
-                     "/getUpdates?offset=" + String(m_lastUpdateId + 1) + "&limit=1&timeout=0";
-        if (http.begin(client, url)) {
-            http.GET();
-            http.end();
+        if (m_tlsMutex && xSemaphoreTake(m_tlsMutex, pdMS_TO_TICKS(5000)) != pdTRUE) return;
+        if (ESP.getFreeHeap() >= 45000) {
+            WiFiClientSecure client;
+            client.setInsecure();
+            client.setTimeout(5);
+            HTTPClient http;
+            http.setTimeout(5000);
+            String url = "https://api.telegram.org/bot" + m_config.tg_bot_token +
+                         "/getUpdates?offset=" + String(m_lastUpdateId + 1) + "&limit=1&timeout=0";
+            if (http.begin(client, url)) {
+                http.GET();
+                http.end();
+            }
+            client.stop();
         }
+        if (m_tlsMutex) xSemaphoreGive(m_tlsMutex);
     }
 
     void pollUpdates() {
         if (!m_config.tg_enabled || m_config.tg_bot_token.length() == 0) return;
         if (WiFi.status() != WL_CONNECTED) return;
-        if (ESP.getFreeHeap() < 55000) {
+        if (ESP.getFreeHeap() < 45000) {
             return; // Guard against OOM crash during concurrent Web/Tailscale activity
         }
 
@@ -614,11 +630,14 @@ private:
                   "/getUpdates?offset=" + String(m_lastUpdateId + 1) + "&limit=5&timeout=1";
         }
 
-        // Scope WiFiClientSecure + HTTPClient so ~45KB mbedTLS RAM is completely freed
+        // Scope WiFiClientSecure + HTTPClient under m_tlsMutex so ~45KB mbedTLS RAM is completely freed
         // BEFORE calling sendMessage() / acknowledgeUpdates() (avoids dual-TLS OOM HTTP -1!).
         int code = -1;
         String body;
-        {
+        if (m_tlsMutex && xSemaphoreTake(m_tlsMutex, pdMS_TO_TICKS(5000)) != pdTRUE) {
+            return;
+        }
+        if (ESP.getFreeHeap() >= 45000) {
             WiFiClientSecure client;
             client.setInsecure();
             client.setTimeout(8);
@@ -635,6 +654,7 @@ private:
             }
             client.stop();
         }
+        if (m_tlsMutex) xSemaphoreGive(m_tlsMutex);
 
         if (code == 200) {
             m_backoffUntilMs = 0;
@@ -706,13 +726,15 @@ private:
 
                 bool inBackoff = (m_backoffUntilMs != 0 && (int32_t)(millis() - m_backoffUntilMs) < 0);
                 if (!inBackoff) {
-                    // 1. Flush any outgoing alerts queued by AutomationEngine
+                    // 1. Flush outgoing alerts queued by AutomationEngine (max 3 per pass to prevent bursts)
                     String outMsg;
-                    while (m_engine.popTelegramMessage(outMsg)) {
+                    int sentCount = 0;
+                    while (sentCount < 3 && m_engine.popTelegramMessage(outMsg)) {
                         if (!sendMessage(m_config.tg_chat_id, outMsg, true)) {
                             break; // Stop draining on error/backoff to avoid TLS storm
                         }
-                        vTaskDelay(pdMS_TO_TICKS(300));
+                        sentCount++;
+                        vTaskDelay(pdMS_TO_TICKS(600));
                     }
 
                     // 2. Poll incoming interactive bot commands (every 7s to keep Core 0 & Heap responsive)
@@ -731,6 +753,7 @@ private:
     AutomationEngine& m_engine;
     AppConfig&        m_config;
     TaskHandle_t      m_taskHandle = nullptr;
+    SemaphoreHandle_t m_tlsMutex = nullptr;
     int64_t           m_lastUpdateId = 0;
     uint32_t          m_lastPollMs = 0;
     uint32_t          m_backoffUntilMs = 0;
