@@ -238,6 +238,7 @@ public:
             else if (key == "soc_on") { m_config.soc_on_threshold = constrain(val.toInt(), 15, 95); }
             else if (key == "cold_t") { m_config.cold_temp_threshold = val.toFloat(); }
             else if (key == "grid_v") { m_config.grid_v_threshold = val.toFloat(); }
+            else if (key == "frz_on") { m_config.freeze_emergency_softon = (val == "1" || val == "true" || val == "on"); }
             else if (key == "ts_en") { m_config.ts_enabled = (val == "1" || val == "true" || val == "on"); tsChanged = true; }
             else if (key == "ts_host") { m_config.ts_hostname = val; tsChanged = true; }
             else if (key == "ts_key") {
@@ -253,7 +254,7 @@ public:
             else if (key == "tg_tok") { m_config.tg_bot_token = val; }
             else if (key == "tg_chat") { m_config.tg_chat_id = val; }
             else {
-                return "❌ Невідомий параметр '" + key + "'. Доступні: rx_pin, tx_pin, baud, slave, soc_off, soc_on, cold_t, grid_v, ts_en, ts_key, ts_host, tg_en, tg_tok, tg_chat\n";
+                return "❌ Невідомий параметр '" + key + "'. Доступні: rx_pin, tx_pin, baud, slave, soc_off, soc_on, cold_t, grid_v, frz_on, ts_en, ts_key, ts_host, tg_en, tg_tok, tg_chat\n";
             }
 
             ConfigManager::save(m_config);

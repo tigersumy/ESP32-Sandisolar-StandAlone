@@ -624,6 +624,9 @@ input:focus, select:focus { outline: none; border-color: var(--accent); }
             <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px; margin-top:4px;">
               <input type="checkbox" id="cfg-sol-auto" style="width:auto;"> Авто-пріоритети Сонця (SBU/UTI за SOC)
             </label>
+            <label style="font-size:0.78rem; display:flex; align-items:center; gap:8px; margin-top:4px;">
+              <input type="checkbox" id="cfg-frz-on" style="width:auto;"> Аварійний SoftON при втраті зв'язку RS-485 (Freeze)
+            </label>
           </div>
 
           <div class="param-item">
@@ -986,6 +989,7 @@ async function updateStatus() {
       document.getElementById('cfg-eval-s').value = d.cfg.eval_s;
       document.getElementById('cfg-cap-ah').value = d.cfg.cap_ah;
       document.getElementById('cfg-sol-auto').checked = d.cfg.sol_auto;
+      document.getElementById('cfg-frz-on').checked = !!d.cfg.frz_on;
       document.getElementById('cfg-rx-pin').value = d.cfg.rx_pin;
       document.getElementById('cfg-tx-pin').value = d.cfg.tx_pin;
       document.getElementById('cfg-baud').value = d.cfg.baud;
@@ -1081,6 +1085,7 @@ async function saveSettings(ev) {
     eval_s: parseInt(document.getElementById('cfg-eval-s').value),
     cap_ah: parseFloat(document.getElementById('cfg-cap-ah').value),
     sol_auto: document.getElementById('cfg-sol-auto').checked,
+    frz_on: document.getElementById('cfg-frz-on').checked,
     rx_pin: parseInt(document.getElementById('cfg-rx-pin').value),
     tx_pin: parseInt(document.getElementById('cfg-tx-pin').value),
     baud: parseInt(document.getElementById('cfg-baud').value),
@@ -1439,6 +1444,7 @@ private:
         cfg["eval_s"]   = m_config.eval_interval_s;
         cfg["cap_ah"]   = m_config.battery_capacity_ah;
         cfg["sol_auto"] = m_config.solar_prio_auto;
+        cfg["frz_on"]   = m_config.freeze_emergency_softon;
         cfg["rx_pin"]   = m_config.rs485_rx_pin;
         cfg["tx_pin"]   = m_config.rs485_tx_pin;
         cfg["baud"]     = m_config.modbus_baud;
@@ -1663,6 +1669,7 @@ private:
         m_config.eval_interval_s     = constrain((int)(doc["eval_s"] | m_config.eval_interval_s), 5, 600);
         m_config.battery_capacity_ah = doc["cap_ah"] | m_config.battery_capacity_ah;
         m_config.solar_prio_auto     = doc["sol_auto"] | false;
+        m_config.freeze_emergency_softon = doc["frz_on"] | false;
 
         m_config.bal_enabled         = doc["bal_en"]  | false;
         m_config.bal_interval_days   = (uint8_t)constrain((int)(doc["bal_days"] | m_config.bal_interval_days), 1, 60);
