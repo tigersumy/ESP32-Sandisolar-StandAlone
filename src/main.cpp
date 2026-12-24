@@ -208,6 +208,7 @@ void setup() {
     // Connect Wi-Fi or start AP Captive Portal
     if (currentConfig.wifi_ssid.length() > 0) {
         WiFi.mode(WIFI_STA);
+        WiFi.setSleep(false);
         WiFi.setAutoReconnect(true);
         WiFi.begin(currentConfig.wifi_ssid.c_str(), currentConfig.wifi_pass.c_str());
         DebugLogger::info("WIFI", "Connecting to '" + currentConfig.wifi_ssid + "'...");
@@ -280,7 +281,8 @@ void setup() {
     tgBot.begin();
 
     // Start RS-485 Modbus + Automation + OLED Task on Core 1
-    xTaskCreatePinnedToCore(core1HardwareTask, "hw_worker", 10240, nullptr, 2, nullptr, 1);
+    // Priority 8 (> microlink ml_wg_mgr prio 7 & ml_coord prio 5 on Core 1) so RS-485 timing is never starved
+    xTaskCreatePinnedToCore(core1HardwareTask, "hw_worker", 10240, nullptr, 8, nullptr, 1);
 }
 
 void loop() {
@@ -305,8 +307,26 @@ void loop() {
         bootHoldStart = 0;
     }
 
+    // Detect Wi-Fi disconnect -> reconnect transitions for fast Tailscale & mDNS recovery after blackouts
+    static bool wasWifiConnected = (WiFi.status() == WL_CONNECTED);
+    bool nowWifiConnected = (!isApMode && WiFi.status() == WL_CONNECTED);
+    if (!wasWifiConnected && nowWifiConnected) {
+        DebugLogger::info("WIFI", "Wi-Fi reconnected! LAN IP: " + WiFi.localIP().toString());
+        MDNS.end();
+        if (MDNS.begin("sandisolar")) {
+            MDNS.addService("http", "tcp", 80);
+        }
 #if ENABLE_TAILSCALE
-    // Tailscale DERP Watchdog (auto-restart if DERP disconnected > 360s)
+        if (currentConfig.ts_enabled) {
+            DebugLogger::info("TAILSCALE", "Wi-Fi restored -> fast-restarting Tailscale client...");
+            restartTailscaleClient();
+        }
+#endif
+    }
+    wasWifiConnected = nowWifiConnected;
+
+#if ENABLE_TAILSCALE
+    // Tailscale DERP Watchdog (auto-restart if DERP disconnected > 60s)
     static uint32_t derpDiscStartMs = 0;
     if (currentConfig.ts_enabled && WiFi.status() == WL_CONNECTED && mlHandle != nullptr) {
         if (mlHandle->derp.connected) {
@@ -314,8 +334,8 @@ void loop() {
         } else {
             if (derpDiscStartMs == 0) {
                 derpDiscStartMs = millis();
-            } else if (millis() - derpDiscStartMs >= 360000) {
-                DebugLogger::warn("TAILSCALE", "Watchdog: DERP disconnected > 360s -> Soft-restarting Tailscale...");
+            } else if (millis() - derpDiscStartMs >= 60000) {
+                DebugLogger::warn("TAILSCALE", "Watchdog: DERP disconnected > 60s -> Soft-restarting Tailscale...");
                 derpDiscStartMs = millis();
                 restartTailscaleClient();
             }
@@ -325,9 +345,9 @@ void loop() {
     }
 #endif
 
-    // Periodic Wi-Fi Reconnect Check (every 30s if in STA mode)
+    // Periodic Wi-Fi Reconnect Check (every 10s if in STA mode)
     static uint32_t lastWifiCheckMs = 0;
-    if (!isApMode && millis() - lastWifiCheckMs >= 30000) {
+    if (!isApMode && millis() - lastWifiCheckMs >= 10000) {
         lastWifiCheckMs = millis();
         if (WiFi.status() != WL_CONNECTED) {
             DebugLogger::warn("WIFI", "Wi-Fi connection lost, attempting reconnect...");

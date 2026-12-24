@@ -104,10 +104,6 @@ public:
         DebugLogger::logTx("MODBUS", req, 8, "FC=" + String(funcCode) + " Addr=" + String(startAddr) + " Cnt=" + String(count));
         m_serial.write(req, 8);
         m_serial.flush();
-        // Flush any TX self-echo/crosstalk accumulated during the 8.33ms transmission
-        // (200us is < 2 bit-times at 9600 bps, whereas 1 response byte takes 1042us to shift in)
-        delayMicroseconds(200);
-        while (m_serial.available()) m_serial.read();
 
         if (xSemaphoreTake(m_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
             m_telemetry.tx_count++;
@@ -115,21 +111,35 @@ public:
         }
 
         size_t expectedLen = 5 + (size_t)count * 2;
-        uint8_t resp[192];
+        uint8_t expectedBytes = (uint8_t)(count * 2);
+        uint8_t resp[208];
         size_t idx = 0;
         uint32_t startMs = millis();
-        size_t maxToRead = expectedLen + 16; // Headroom for any leading line noise/glitch (e.g. F9)
+        // Headroom for any leading TX self-echo (8 bytes) + line noise/glitch (e.g. F9)
+        size_t maxToRead = expectedLen + 24;
+        if (maxToRead > sizeof(resp)) maxToRead = sizeof(resp);
+        int validOffset = -1;
+        bool validIsException = false;
 
         while ((millis() - startMs) < timeoutMs && idx < maxToRead) {
             while (m_serial.available() && idx < maxToRead) {
                 resp[idx++] = (uint8_t)m_serial.read();
             }
             if (idx >= 5) {
-                for (size_t k = 0; k <= idx - 5; k++) {
-                    if (resp[k] == m_slaveId && (resp[k+1] == funcCode || resp[k+1] == (funcCode | 0x80))) {
-                        if (resp[k+1] & 0x80) { // Exception frame (5 bytes)
-                            if (idx - k >= 5) goto done_rx_loop;
-                        } else if (idx - k >= expectedLen) {
+                for (size_t k = 0; k + 5 <= idx; k++) {
+                    if (resp[k] != m_slaveId) continue;
+                    if (resp[k+1] == (funcCode | 0x80)) {
+                        uint16_t rxCrc = (uint16_t)resp[k+3] | ((uint16_t)resp[k+4] << 8);
+                        if (rxCrc == calcCRC16(&resp[k], 3)) {
+                            validOffset = (int)k;
+                            validIsException = true;
+                            goto done_rx_loop;
+                        }
+                    } else if (resp[k+1] == funcCode && resp[k+2] == expectedBytes && (idx - k) >= expectedLen) {
+                        uint16_t rxCrc = (uint16_t)resp[k + expectedLen - 2] | ((uint16_t)resp[k + expectedLen - 1] << 8);
+                        if (rxCrc == calcCRC16(&resp[k], expectedLen - 2)) {
+                            validOffset = (int)k;
+                            validIsException = false;
                             goto done_rx_loop;
                         }
                     }
@@ -145,7 +155,23 @@ done_rx_loop:
             DebugLogger::logRx("MODBUS", resp, idx);
         }
 
-        // Search for frame start (m_slaveId + funcCode or exception)
+        if (validOffset >= 0) {
+            uint8_t* pFrame = &resp[validOffset];
+            if (validIsException) {
+                setError("Modbus Exception 0x" + String(pFrame[2], HEX) + " @ reg " + String(startAddr));
+                return false;
+            }
+            for (uint16_t i = 0; i < count; i++) {
+                outRegs[i] = ((uint16_t)pFrame[3 + i * 2] << 8) | (uint16_t)pFrame[4 + i * 2];
+            }
+            if (xSemaphoreTake(m_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+                m_telemetry.rx_count++;
+                xSemaphoreGive(m_dataMutex);
+            }
+            return true;
+        }
+
+        // Diagnostic error classification if no valid CRC frame was found
         int startOffset = -1;
         for (size_t k = 0; k + 5 <= idx; k++) {
             if (resp[k] == m_slaveId && (resp[k+1] == funcCode || resp[k+1] == (funcCode | 0x80))) {
@@ -166,18 +192,8 @@ done_rx_loop:
         uint8_t* pFrame = &resp[startOffset];
         size_t frameLen = idx - startOffset;
 
-        // Modbus Exception check
         if (pFrame[1] == (funcCode | 0x80)) {
-            if (frameLen < 5) {
-                setError("Неповний кадр помилки Modbus @ reg " + String(startAddr));
-                return false;
-            }
-            uint16_t rxCrc = (uint16_t)pFrame[3] | ((uint16_t)pFrame[4] << 8);
-            if (rxCrc == calcCRC16(pFrame, 3)) {
-                setError("Modbus Exception 0x" + String(pFrame[2], HEX) + " @ reg " + String(startAddr));
-            } else {
-                setError("Modbus Exception CRC error @ reg " + String(startAddr));
-            }
+            setError("Modbus Exception CRC error @ reg " + String(startAddr));
             return false;
         }
 
@@ -186,27 +202,13 @@ done_rx_loop:
             return false;
         }
 
-        if (pFrame[2] != (uint8_t)(count * 2)) {
+        if (pFrame[2] != expectedBytes) {
             setError("Невідповідність довжини даних @ reg " + String(startAddr));
             return false;
         }
 
-        uint16_t rxCrc = (uint16_t)pFrame[expectedLen - 2] | ((uint16_t)pFrame[expectedLen - 1] << 8);
-        uint16_t calcCrc = calcCRC16(pFrame, expectedLen - 2);
-        if (rxCrc != calcCrc) {
-            setError("Помилка CRC-16 @ reg " + String(startAddr));
-            return false;
-        }
-
-        for (uint16_t i = 0; i < count; i++) {
-            outRegs[i] = ((uint16_t)pFrame[3 + i * 2] << 8) | (uint16_t)pFrame[4 + i * 2];
-        }
-
-        if (xSemaphoreTake(m_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
-            m_telemetry.rx_count++;
-            xSemaphoreGive(m_dataMutex);
-        }
-        return true;
+        setError("Помилка CRC-16 @ reg " + String(startAddr));
+        return false;
     }
 
     // Write Single Holding Register (Function 0x06)
@@ -235,8 +237,6 @@ done_rx_loop:
         DebugLogger::logTx("MODBUS", req, 8, "WRITE Reg=" + String(regAddr) + " Val=" + String(value));
         m_serial.write(req, 8);
         m_serial.flush();
-        delayMicroseconds(200);
-        while (m_serial.available()) m_serial.read();
 
         if (xSemaphoreTake(m_dataMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
             m_telemetry.tx_count++;
