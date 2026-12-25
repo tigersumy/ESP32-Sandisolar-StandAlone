@@ -121,7 +121,7 @@ private:
             } else {
                 String resp = http.getString();
                 if (outErr) *outErr = "HTTP " + String(code) + ": " + resp;
-                DebugLogger::warn("TELEGRAM", "sendMessage failed HTTP " + String(code));
+                DebugLogger::warn("TELEGRAM", "sendMessage failed HTTP " + String(code) + (resp.length() > 0 ? (": " + resp.substring(0, 120)) : ""));
                 if (code == 401 || code == 404) {
                     m_backoffUntilMs = millis() + 60000UL;
                 } else if (code <= 0) {
@@ -329,6 +329,15 @@ private:
                            ? "❄️ АКТИВНИЙ (заряд заблоковано)"
                            : "🟢 Норма (заряд дозволено)";
 
+        String balSafe = m_engine.getBalanceStatusText();
+        balSafe.replace("&", "&amp;");
+        balSafe.replace("<", "&lt;");
+        balSafe.replace(">", "&gt;");
+        String actSafe = m_engine.getLastAction();
+        actSafe.replace("&", "&amp;");
+        actSafe.replace("<", "&lt;");
+        actSafe.replace(">", "&gt;");
+
         return "⚙️ <b>Параметри та статус автоматики захисту (ESP32-S3)</b>\n"
                "🕒 <i>" + nowStr + "</i>\n\n"
                "🤖 <b>Ядро автоматики:</b> " + String(m_config.auto_enabled ? "🟢 Активне" : "⏸ На паузі (ручний режим)") + "\n"
@@ -342,10 +351,10 @@ private:
                "  • Зимовий захист АКБ від холоду: <b>&lt; " + String(m_config.cold_temp_threshold, 1) + " °C</b> (" + coldState + ")\n"
                "  • 🩺 Захист від дрейфу SOC (JK BMS): <b>" + (m_config.bal_drift_v > 35.0f ? ("&lt; " + String(m_config.bal_drift_v, 1) + " В при SOC ≥ 45% → 100%") : String("Вимкнено")) + "</b>\n"
                "  • Поріг розпізнавання аварії мережі: <b>&lt; " + String(m_config.grid_v_threshold, 1) + " В</b> (2 цикли по " + String(m_config.eval_interval_s) + " с)\n"
-               "  • ⚖️ <b>Балансування АКБ:</b> " + m_engine.getBalanceStatusText() + "\n"
+               "  • ⚖️ <b>Балансування АКБ:</b> " + balSafe + "\n"
                "  • 🌙 <b>Нічний заряд:</b> " + m_engine.getNightChargeStatusText() + "\n\n"
                "📝 <b>Остання зафіксована подія:</b>\n"
-               "<code>" + m_engine.getLastEventTime() + " | " + m_engine.getLastAction() + "</code>\n\n"
+               "<code>" + m_engine.getLastEventTime() + " | " + actSafe + "</code>\n\n"
                "🕹 <b>Команди керування з чату:</b>\n"
                "• /on або кнопка <b>🟢 SoftON</b> — Увімкнути інвертор\n"
                "• /off або кнопка <b>🛑 SoftOFF</b> — Вимкнути (Байпас)\n"

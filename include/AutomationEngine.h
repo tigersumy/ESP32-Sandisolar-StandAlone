@@ -277,7 +277,7 @@ public:
             msg += "🔒 <b>Tailscale VPN:</b> http://" + vpnIp + "/\n";
         }
         msg += "⚙️ <b>Автоматика:</b> " + String(m_config.auto_enabled ? "Активна" : "На паузі") +
-               " (SoftOFF ≥ " + String(m_config.soc_off_threshold) + "%, Заряд < " + String(m_config.soc_on_threshold) + "%, Цикл " + String(m_config.eval_interval_s) + "с)";
+               " (SoftOFF ≥ " + String(m_config.soc_off_threshold) + "%, Заряд &lt; " + String(m_config.soc_on_threshold) + "%, Цикл " + String(m_config.eval_interval_s) + "с)";
         enqueueTelegram(msg);
     }
 
@@ -530,6 +530,9 @@ public:
                         : (needChargeNight
                             ? ("Нічний тариф (ціль " + String(m_config.nc_target_soc) + "%)")
                             : ("АКБ " + String(soc) + "% < " + String(m_config.soc_on_threshold) + "%"));
+                    String reasonHtml = reasonShort;
+                    reasonHtml.replace("<", "&lt;");
+                    reasonHtml.replace(">", "&gt;");
 
                     // Check Winter Cold Battery Protection (< 3.0°C)
                     if (tempBms > -30.0f && tempBms < m_config.cold_temp_threshold) {
@@ -539,7 +542,7 @@ public:
                             m_coldBatteryAlertSent = true;
                             String msg = "❄️ <b>ХОЛОДНИЙ ЗАХИСТ АКБ: ЗАРЯДКУ ВІД МЕРЕЖІ ЗАБЛОКОВАНО</b>\n\n"
                                          "🌡️ Температура АКБ: <b>" + String(tempBms, 1) + " °C</b> (поріг безпеки: &lt; " + String(m_config.cold_temp_threshold, 1) + " °C)\n"
-                                         "🔋 Рівень заряду: <b>" + String(soc) + "%</b> | Причина: " + reasonShort + "\n"
+                                         "🔋 Рівень заряду: <b>" + String(soc) + "%</b> | Причина: " + reasonHtml + "\n"
                                          "⚡ Мережа: СВІТЛО Є (" + String(v, 1) + "V)\n"
                                          "🛡️ <i>Захист LiFePO4: заряджання літієвих осередків при температурі нижче +3 °C викликає незворотну деградацію (металізацію літію).</i>\n"
                                          "🕒 Автозарядка відновиться після прогріву батареї до ≥ " + String(m_config.cold_temp_threshold + 1.0f, 1) + " °C.\n"
@@ -558,7 +561,7 @@ public:
                             m_lastCmdErrTgMs    = 0;
                             addEventLog("trigger_inverter_on_grid_charge_ok", "SUCCESS: Інвертор увімкнено для зарядки (" + reasonShort + ")");
                             String msg = "🔋 <b>ІНВЕРТОР УВІМКНЕНО (ЗАРЯДКА ВІД МЕРЕЖІ)</b>\n\n"
-                                         "Причина: " + reasonShort + "\n"
+                                         "Причина: " + reasonHtml + "\n"
                                          "Датчик: Power (RS-485)\n"
                                          "Статус: СВІТЛО Є (" + String(v, 1) + "V)\n"
                                          "Інвертор був: off\n"
@@ -572,7 +575,7 @@ public:
                             if (m_lastCmdErrTgMs == 0 || (millis() - m_lastCmdErrTgMs) >= 300000UL) {
                                 m_lastCmdErrTgMs = millis();
                                 enqueueTelegram("❌ <b>ПОМИЛКА УВІМКНЕННЯ ІНВЕРТОРА (ЗАРЯДКА)</b>\n\n"
-                                                "Причина: " + reasonShort + "\n"
+                                                "Причина: " + reasonHtml + "\n"
                                                 "Помилка: " + err + "\n"
                                                 "Час: " + nowStr);
                             }

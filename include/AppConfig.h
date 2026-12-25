@@ -6,7 +6,7 @@
 #include <esp_mac.h>
 #include <esp_system.h>
 
-#define FW_VERSION    "1.4.0"
+#define FW_VERSION    "1.4.1"
 #define FW_BUILD_DATE __DATE__ " " __TIME__
 
 #define OLED_TYPE_SSD1306 0
