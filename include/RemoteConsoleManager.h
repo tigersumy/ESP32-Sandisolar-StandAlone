@@ -77,6 +77,7 @@ public:
             String tsSt  = m_getTsStatus ? m_getTsStatus() : "N/A";
 
             String s = "=== СТАН КОНТРОЛЕРА ТА ІНВЕРТОРА ===\n";
+            s += "FW: v" + String(FW_VERSION) + " (" + String(FW_BUILD_DATE) + ") | Reset: " + String(getResetReasonStr()) + "\n";
             s += "Час: " + DebugLogger::getFormattedTime() + " | Uptime: " + String(millis() / 1000) + " с\n";
             s += "Wi-Fi: " + WiFi.SSID() + " (" + WiFi.localIP().toString() + ", " + String(WiFi.RSSI()) + " dBm)\n";
             s += "Tailscale: " + String(m_config.ts_enabled ? "EN" : "OFF") + " | IP: " + vpnIp + " | " + tsSt +

@@ -969,7 +969,7 @@ async function updateStatus() {
     document.getElementById('diag-log').innerText = d.h.logger;
 
     document.getElementById('diag-counters').innerText = `TX: ${d.tx_cnt} | RX: ${d.rx_cnt} | Err: ${d.err_cnt} (${d.last_err})`;
-    document.getElementById('sys-mem').innerText = `Heap: ${(d.free_heap/1024).toFixed(0)} KB | PSRAM: ${(d.free_psram/1024).toFixed(0)} KB | Uptime: ${(d.uptime_s/60).toFixed(1)} хв`;
+    document.getElementById('sys-mem').innerText = `Heap: ${(d.free_heap/1024).toFixed(0)} KB | PSRAM: ${(d.free_psram/1024).toFixed(0)} KB | Uptime: ${(d.uptime_s/60).toFixed(1)} хв | FW: v${d.fw_ver || '?'} (${d.fw_build || ''}) | Reset: ${d.reset_reason || '?'}`;
 
     // Render Automation Event Log
     const ac = document.getElementById('auto-console');
@@ -1198,9 +1198,11 @@ public:
         const size_t chunkSize = 900; // MTU-safe for Tailscale WireGuard/DERP
         size_t offset = 0;
         while (offset < totalLen) {
+            if (!m_server.client().connected()) break;
             size_t len = min(chunkSize, totalLen - offset);
             m_server.sendContent_P(progmemStr + offset, len);
             offset += len;
+            yield();
         }
     }
 
@@ -1284,7 +1286,7 @@ public:
         m_server.on("/api/cmd", HTTP_GET, [this]() { handleApiCmd(); });
         m_server.on("/api/raw-modbus", HTTP_GET, [this]() { handleApiRawModbus(); });
         m_server.on("/api/debug-log", HTTP_GET, [this]() {
-            m_server.send(200, "application/json; charset=utf-8", DebugLogger::toJson(120));
+            m_server.send(200, "application/json; charset=utf-8", DebugLogger::toJson(80));
         });
         m_server.on("/api/settings", HTTP_POST, [this]() { handleApiSaveSettings(); });
 
@@ -1340,7 +1342,10 @@ private:
         SandisolarTelemetry t = m_modbus.getTelemetry();
         BatteryEtaInfo eta = SandisolarTelemetry::calculateEta(t.battery_soc, t.battery_current, m_config.battery_capacity_ah);
 
-        JsonDocument doc;
+        JsonDocument doc(&getPsramAllocator());
+        doc["fw_ver"]      = FW_VERSION;
+        doc["fw_build"]    = FW_BUILD_DATE;
+        doc["reset_reason"] = getResetReasonStr();
         doc["online"]      = t.online;
         doc["is_ap"]       = m_isApMode;
         doc["inv_status"]  = t.inverter_status;

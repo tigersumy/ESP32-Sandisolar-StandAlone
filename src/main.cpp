@@ -188,13 +188,14 @@ void setup() {
     Serial.println("  RS-485 (XY-S485) + 1.3\" OLED + Telegram + Tailscale");
     Serial.println("=======================================================");
 
-    char sysBuf[160];
-    snprintf(sysBuf, sizeof(sysBuf), "Chip: %s | CPU: %d MHz | Flash: %u MB | Heap: %u KB | PSRAM: %u / %u KB",
-             ESP.getChipModel(), ESP.getCpuFreqMHz(),
-             ESP.getFlashChipSize() / (1024 * 1024),
-             ESP.getFreeHeap() / 1024,
-             ESP.getFreePsram() / 1024,
-             ESP.getPsramSize() / 1024);
+    char sysBuf[224];
+    snprintf(sysBuf, sizeof(sysBuf), "FW: v%s (%s) | Reset: %s | Chip: %s | CPU: %lu MHz | Flash: %lu MB | Heap: %lu KB | PSRAM: %lu / %lu KB",
+             FW_VERSION, FW_BUILD_DATE, getResetReasonStr(),
+             ESP.getChipModel(), (unsigned long)ESP.getCpuFreqMHz(),
+             (unsigned long)(ESP.getFlashChipSize() / (1024 * 1024)),
+             (unsigned long)(ESP.getFreeHeap() / 1024),
+             (unsigned long)(ESP.getFreePsram() / 1024),
+             (unsigned long)(ESP.getPsramSize() / 1024));
     DebugLogger::info("SYSTEM", sysBuf);
 
     currentConfig = ConfigManager::load();
@@ -326,7 +327,7 @@ void loop() {
     wasWifiConnected = nowWifiConnected;
 
 #if ENABLE_TAILSCALE
-    // Tailscale DERP Watchdog (auto-restart if DERP disconnected > 60s)
+    // Tailscale DERP Watchdog (auto-restart if DERP disconnected > 180s)
     static uint32_t derpDiscStartMs = 0;
     if (currentConfig.ts_enabled && WiFi.status() == WL_CONNECTED && mlHandle != nullptr) {
         if (mlHandle->derp.connected) {
@@ -334,8 +335,8 @@ void loop() {
         } else {
             if (derpDiscStartMs == 0) {
                 derpDiscStartMs = millis();
-            } else if (millis() - derpDiscStartMs >= 60000) {
-                DebugLogger::warn("TAILSCALE", "Watchdog: DERP disconnected > 60s -> Soft-restarting Tailscale...");
+            } else if (millis() - derpDiscStartMs >= 180000) {
+                DebugLogger::warn("TAILSCALE", "Watchdog: DERP disconnected > 180s -> Soft-restarting Tailscale...");
                 derpDiscStartMs = millis();
                 restartTailscaleClient();
             }

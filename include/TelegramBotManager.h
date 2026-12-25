@@ -183,6 +183,7 @@ private:
         if (m_vpnIp.length() > 0) {
             msg += "\n🔒 <b>Tailscale:</b> <code>http://" + m_vpnIp + "/</code>";
         }
+        msg += "\n🧩 <b>FW:</b> <code>v" + String(FW_VERSION) + " (" + String(FW_BUILD_DATE) + ")</code>";
         return msg;
     }
 

@@ -6,6 +6,7 @@
 #include <time.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
+#include "AppConfig.h"
 
 enum LogLevel {
     LOG_LVL_INFO = 0,
@@ -125,9 +126,9 @@ public:
         }
     }
 
-    static String toJson(size_t maxCount = 120) {
+    static String toJson(size_t maxCount = 80) {
         if (!s_mutex) init();
-        JsonDocument doc;
+        JsonDocument doc(&getPsramAllocator());
         JsonArray arr = doc.to<JsonArray>();
 
         if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100)) == pdTRUE) {
